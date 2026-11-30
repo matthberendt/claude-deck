@@ -97,6 +97,25 @@
 			}
 		},
 		{
+			"UUID": "com.local.claudecode.chat-nav",
+			"Name": "Switch Chat",
+			"Tooltip": "Go up or down through your chats (newest first). The key shows the chat a press opens.",
+			"Icon": "imgs/actions/arrow-down",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/chat-nav.html",
+			"DisableAutomaticStates": true,
+			"UserTitleEnabled": false,
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/keys/chat-nav",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
 			"UUID": "com.local.claudecode.new-chat",
 			"Name": "New Chat",
 			"Tooltip": "Start a new Claude Code chat in the Claude desktop app.",
@@ -111,6 +130,25 @@
 			"States": [
 				{
 					"Image": "imgs/keys/new-chat",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "com.local.claudecode.agent",
+			"Name": "Start Agent",
+			"Tooltip": "Start a new Claude Code chat that goes straight to work on the instructions you set (e.g. a release). Press twice to start.",
+			"Icon": "imgs/actions/rocket",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/agent.html",
+			"DisableAutomaticStates": true,
+			"UserTitleEnabled": false,
+			"SupportedInMultiActions": true,
+			"States": [
+				{
+					"Image": "imgs/keys/agent",
 					"ShowTitle": false
 				}
 			]
@@ -221,6 +259,25 @@
 			]
 		},
 		{
+			"UUID": "com.local.claudecode.archive",
+			"Name": "Archive",
+			"Tooltip": "Archive the selected chat in the Claude app (⌘⌥A). Not while it's working.",
+			"Icon": "imgs/actions/archive",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/archive.html",
+			"DisableAutomaticStates": true,
+			"UserTitleEnabled": false,
+			"SupportedInMultiActions": true,
+			"States": [
+				{
+					"Image": "imgs/keys/archive",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
 			"UUID": "com.local.claudecode.model",
 			"Name": "Model",
 			"Tooltip": "Choose which model the selected chat uses.",
@@ -278,6 +335,44 @@
 			]
 		},
 		{
+			"UUID": "com.local.claudecode.plan-mode",
+			"Name": "Plan Mode",
+			"Tooltip": "Switch the selected chat into Plan mode (Claude plans before it changes anything) and back.",
+			"Icon": "imgs/actions/plan",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/plan-mode.html",
+			"DisableAutomaticStates": true,
+			"UserTitleEnabled": false,
+			"SupportedInMultiActions": true,
+			"States": [
+				{
+					"Image": "imgs/keys/plan-mode",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "com.local.claudecode.bypass",
+			"Name": "Bypass Permissions",
+			"Tooltip": "Switch the selected chat to Bypass permissions (Claude runs without permission prompts) and back.",
+			"Icon": "imgs/actions/bypass",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/bypass.html",
+			"DisableAutomaticStates": true,
+			"UserTitleEnabled": false,
+			"SupportedInMultiActions": true,
+			"States": [
+				{
+					"Image": "imgs/keys/bypass",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
 			"UUID": "com.local.claudecode.usage",
 			"Name": "Usage",
 			"Tooltip": "View usage: your plan's limits (live every minute from Claude Code, else as the Claude app recorded them), otherwise the selected chat's context window.",
@@ -310,7 +405,7 @@
 		{
 			"UUID": "com.local.claudecode.toggle-panel",
 			"Name": "Toggle Panel",
-			"Tooltip": "Show or hide a Claude panel: Review (diff), Terminal, Browser, Files or Side chat.",
+			"Tooltip": "Show or hide a Claude panel: Review (diff), Terminal, Browser, Files, Side chat or Plan.",
 			"Icon": "imgs/actions/panel-bottom",
 			"Controllers": [
 				"Keypad"
@@ -341,6 +436,44 @@
 			"States": [
 				{
 					"Image": "imgs/keys/keep-awake",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "com.local.claudecode.memory",
+			"Name": "Memory",
+			"Tooltip": "RAM in use on this Mac, or on another Mac over SSH, with memory pressure. Press: Activity Monitor (this Mac) or reconnect.",
+			"Icon": "imgs/actions/memory",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/memory.html",
+			"DisableAutomaticStates": true,
+			"UserTitleEnabled": false,
+			"SupportedInMultiActions": true,
+			"States": [
+				{
+					"Image": "imgs/keys/memory",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "com.local.claudecode.design",
+			"Name": "Claude Design",
+			"Tooltip": "Open Claude Design (claude.ai/design) in your browser.",
+			"Icon": "imgs/actions/design",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/design.html",
+			"DisableAutomaticStates": true,
+			"UserTitleEnabled": false,
+			"SupportedInMultiActions": true,
+			"States": [
+				{
+					"Image": "imgs/keys/design",
 					"ShowTitle": false
 				}
 			]

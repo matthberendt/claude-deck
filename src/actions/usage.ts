@@ -5,18 +5,19 @@
 // touch re-reads now (live usage asks Claude Code only when its last answer is over a minute old, e.g. after a
 // failure). Neo infobar: label, detail, percentage and bar (display only).
 // Live usage (src/claude/usage-live.ts) runs Claude Code and polls only while one of these shows a plan view (weekly,
-// 5-hour or auto).
+// 5-hour or auto). While it needs the user — Claude Code signed out, or signed in to another account than the app —
+// such a key carries ⚠ (its Property Inspector shows the command that fixes it).
 
 import type { DialDownEvent, DialRotateEvent, TouchTapEvent } from "@elgato/streamdeck";
 import { usageLive } from "../claude/usage-live.ts";
 import { hub } from "../hub.ts";
 import { usageDial } from "../render/dial.ts";
-import { usageKey } from "../render/keys.ts";
+import { usageKey, withBadge } from "../render/keys.ts";
 import { usageNeo } from "../render/neo.ts";
 import type { Usage } from "../types.ts";
 import { ClaudeAction, type Inst } from "./base.ts";
 import { canvasPayload, dialLayout, ensureLayout, neoLayout } from "./feedback.ts";
-import { nextUsageView, usageFor } from "./logic.ts";
+import { liveNeedsUser, nextUsageView, usageFor } from "./logic.ts";
 import { USAGE_VIEWS, type UsageSettings, type UsageView, usageView } from "./settings.ts";
 
 export class UsageAction extends ClaudeAction<UsageSettings> {
@@ -50,7 +51,8 @@ export class UsageAction extends ClaudeAction<UsageSettings> {
   }
 
   protected override keySvg(inst: Inst<UsageSettings>): string {
-    return usageKey(this.usageOf(inst));
+    const svg = usageKey(this.usageOf(inst));
+    return usageView(inst.settings) !== "context" && liveNeedsUser(usageLive.state.status) ? withBadge(svg, "attention") : svg;
   }
 
   protected override pressKey(inst: Inst<UsageSettings>): undefined {

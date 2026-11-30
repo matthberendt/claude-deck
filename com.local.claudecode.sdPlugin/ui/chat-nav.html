@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Claude Code · Switch Chat</title>
+  <link rel="stylesheet" href="./pi.css" />
+  <script src="./vendor/sdpi-components.js"></script>
+</head>
+<body data-action="chat-nav">
+  <sdpi-item label="Direction">
+    <sdpi-select setting="direction" default="down">
+      <option value="up">↑ Up · the chat above</option>
+      <option value="down">↓ Down · the chat below</option>
+    </sdpi-select>
+  </sdpi-item>
+  <p class="cc-hint">Steps through your chats in the order of the Claude app's sidebar — Pinned, your groups, then the other chats, each sorted the way the sidebar is — from the chat that is open now. Collapsed sections are skipped. The key shows the chat a press opens; it is dim at the top (↑) or bottom (↓) of the list.</p>
+  <div class="cc-info">
+    <div class="cc-row"><span class="cc-k">Press</span><span class="cc-v">Opens that chat in the Claude app. Press again to keep going — quick presses step one chat each, and the order holds while you step (opening a chat can move it up in the sidebar).</span></div>
+  </div>
+  <div id="cc-status" data-rows="app,chat,result"></div>
+  <script src="./pi.js"></script>
+</body>
+</html>

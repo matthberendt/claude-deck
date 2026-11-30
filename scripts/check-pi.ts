@@ -9,10 +9,11 @@
 //     network APIs in ui/pi.js; the vendored sdpi-components matches the hash in ui/vendor/README.md;
 //   • show-if / copy-to / list-for / array-of references point at a setting on the same page, datasources are ones
 //     src/pi.ts answers, and fixed option lists match what the actions accept (view, panel, mode, level, effort cycle,
-//     Keep Awake's mode and duration); defaults the actions assume are the ones the pages show (Model slots, the
+//     Keep Awake's mode and duration, Plan Mode's and Bypass Permissions' exitTo); defaults the actions assume are the ones the pages show (Model slots, the
 //     effort cycle);
 //   • the status box's data-rows names rows ui/pi.js draws (its ROWS), and only the Keep Awake page — the one the
-//     plugin sends KeepingYouAwake's state to — shows the keepAwake row (and it must);
+//     plugin sends KeepingYouAwake's state to — shows the keepAwake row (and it must); likewise the Memory page and
+//     its memory row;
 //   • no page takes a password or token (live usage runs on Claude Code's own sign-in); only the Usage page — the one
 //     the plugin sends live usage to — has the live-usage section (and it must): its status line and the sign-in
 //     command to copy, hidden until the plugin says Claude Code is signed out; ui/pi.js never writes settings itself,
@@ -25,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
 import { DEFAULT_EFFORT_CYCLE, parseCycle } from "../src/actions/logic.ts";
-import { KEEP_AWAKE_DURATIONS, KEEP_AWAKE_MODES, MODEL_SLOT_COUNT, slotDefault, USAGE_VIEWS } from "../src/actions/settings.ts";
+import { AGENT_CONFIRMS, AGENT_DELIVERS, AGENT_LOOKS, BYPASS_EXITS, CHAT_NAV_DIRECTIONS, KEEP_AWAKE_DURATIONS, KEEP_AWAKE_MODES, MODEL_SLOT_COUNT, PLAN_EXITS, slotDefault, USAGE_VIEWS } from "../src/actions/settings.ts";
 import { ACTIONS, PANELS, PLUGIN_UUID } from "../src/catalog.ts";
 import { EFFORT_LABEL } from "../src/claude/catalog.ts";
 import { PI_EVENTS } from "../src/pi-core.ts";
@@ -185,6 +186,20 @@ const ENUMS: Enums = {
 
 /** Settings whose fixed values differ on one action's page (they replace ENUMS there). */
 const ACTION_ENUMS: Record<string, Enums> = {
+  "plan-mode": {
+    exitTo: { values: PLAN_EXITS, default: "previous" },
+  },
+  bypass: {
+    exitTo: { values: BYPASS_EXITS, default: "previous" },
+  },
+  "chat-nav": {
+    direction: { values: CHAT_NAV_DIRECTIONS, default: "down" },
+  },
+  agent: {
+    confirm: { values: AGENT_CONFIRMS, default: "twice" },
+    deliver: { values: AGENT_DELIVERS, default: "new" },
+    look: { values: AGENT_LOOKS, default: "name" },
+  },
   "keep-awake": {
     mode: { values: KEEP_AWAKE_MODES, default: "toggle" },
     duration: { values: KEEP_AWAKE_DURATIONS, default: "0" },
@@ -238,6 +253,8 @@ export function checkPi(root = ROOT): CheckResult {
     if (statusRows.length) for (const r of rows) if (!statusRows.includes(r)) problems.push(`${where}: data-rows lists "${r}", which isn't a status row (ui/pi.js ROWS: ${statusRows.join(", ")})`);
     if (a.id === "keep-awake" && status && !rows.includes("keepAwake")) problems.push(`${where}: the status box should show the keepAwake row (data-rows)`);
     if (a.id !== "keep-awake" && rows.includes("keepAwake")) problems.push(`${where}: data-rows lists "keepAwake", but only the Keep Awake page gets KeepingYouAwake's state`);
+    if (a.id === "memory" && status && !rows.includes("memory")) problems.push(`${where}: the status box should show the memory row (data-rows)`);
+    if (a.id !== "memory" && rows.includes("memory")) problems.push(`${where}: data-rows lists "memory", but only the Memory page gets a host's memory`);
 
     // Resources
     const headEnd = html.indexOf("</head>");

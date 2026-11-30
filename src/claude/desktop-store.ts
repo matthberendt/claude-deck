@@ -3,11 +3,14 @@
 // title, cliSessionId, cwd, model, effort, sessionSettings.ultracode, permissionMode, lastActivityAt,
 // lastFocusedAt, isArchived and postTurnSummary {status_category, status_detail, needs_action}.
 // These files are the app's internal state (not a documented API), so every field is optional here and a
-// file that doesn't parse is skipped.
+// file that doesn't parse is skipped. Only the folder of the account and organization the app is signed in to counts
+// (accounts.ts currentChatFolder): the files of an account it was signed in to before stay on disk, but the app
+// doesn't list them.
 
 import fs from "node:fs";
 import path from "node:path";
-import { desktopSessionsDir } from "./paths.ts";
+import { appAccount, currentChatFolder } from "./accounts.ts";
+import { appConfigFile, desktopSessionsDir } from "./paths.ts";
 
 export interface DesktopChat {
   id: string;
@@ -67,9 +70,26 @@ export function parseDesktopChat(raw: unknown, file: string, mtimeMs: number): D
 export class DesktopStore {
   private cache = new Map<string, { mtimeMs: number; size: number; chat?: DesktopChat }>();
   private root: string;
+  private configFile: string;
+  private config: { mtimeMs: number; size: number; account?: string } | undefined;
 
-  constructor(root = desktopSessionsDir()) {
+  constructor(root = desktopSessionsDir(), configFile = appConfigFile()) {
     this.root = root;
+    this.configFile = configFile;
+  }
+
+  /** The account the app is signed in to, re-read only when its config file changed. */
+  private account(): string | undefined {
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(this.configFile);
+    } catch {
+      this.config = undefined;
+      return undefined;
+    }
+    if (this.config?.mtimeMs !== st.mtimeMs || this.config.size !== st.size)
+      this.config = { mtimeMs: st.mtimeMs, size: st.size, account: appAccount(this.configFile) };
+    return this.config.account;
   }
 
   private files(): string[] {
@@ -91,18 +111,28 @@ export class DesktopStore {
     return out;
   }
 
-  /** All non-archived chats, newest activity first. */
+  /** "<account>/<organization>" of the chats the last read() returned (the app keeps its sidebar settings per scope). */
+  scope: string | undefined;
+
+  /** The non-archived chats of the app's current account and organization, newest activity first. */
   read(): DesktopChat[] {
     const seen = new Set<string>();
-    const chats: DesktopChat[] = [];
+    const files: Array<{ file: string; st: fs.Stats; account: string; org: string; mtimeMs: number }> = [];
     for (const file of this.files()) {
       seen.add(file);
-      let st: fs.Stats;
       try {
-        st = fs.statSync(file);
+        const st = fs.statSync(file);
+        const dir = path.dirname(file);
+        files.push({ file, st, account: path.basename(path.dirname(dir)), org: path.basename(dir), mtimeMs: st.mtimeMs });
       } catch {
-        continue;
+        // gone meanwhile
       }
+    }
+    const current = currentChatFolder(files, this.account());
+    this.scope = current ? `${current.account}/${current.org}` : undefined;
+    const chats: DesktopChat[] = [];
+    for (const { file, st, account, org } of files) {
+      if (account !== current?.account || org !== current.org) continue;
       const c = this.cache.get(file);
       let chat = c?.chat;
       if (!c || c.mtimeMs !== st.mtimeMs || c.size !== st.size) {

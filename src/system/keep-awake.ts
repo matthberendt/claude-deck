@@ -182,8 +182,15 @@ export class KeepAwake extends EventEmitter {
     }
   }
 
-  /** Poll while at least one Keep Awake key is visible (the action passes whether it has any); reads at once on start. */
-  setWatching(on: boolean): void {
+  /** Who wants KYA's state polled (the Keep Awake keys, the Memory key of this Mac). */
+  private watchers = new Set<string>();
+
+  /** Poll while at least one key that shows KYA's state is visible — each kind of key says whether it has any (`who`
+   *  tells them apart); reads at once on start. */
+  setWatching(on: boolean, who = "keep-awake"): void {
+    if (on) this.watchers.add(who);
+    else this.watchers.delete(who);
+    on = this.watchers.size > 0;
     if (on && !this.timer) {
       this.timer = setInterval(() => void this.refresh(), this.opts.pollMs);
       this.timer.unref?.();

@@ -13,6 +13,7 @@ import { accessibilityGranted, isClaudeRunning, warmUp } from "./claude/control.
 import { loadModels, modelInfo } from "./claude/catalog.ts";
 import { diffStat } from "./claude/extras.ts";
 import { LiveRoster, type LiveSession } from "./claude/live.ts";
+import { SidebarSettings, sidebarOrder } from "./claude/sidebar.ts";
 import { computeUsage, transcriptFor, type UsageView } from "./claude/usage.ts";
 import { usageLive } from "./claude/usage-live.ts";
 import fs from "node:fs";
@@ -37,6 +38,7 @@ export function toChat(d: DesktopChat, live: LiveSession | undefined, seenAt = 0
     status,
     detail: status === "waiting" ? (d.summary?.needsAction ?? d.summary?.detail ?? live?.waitingFor) : d.summary?.detail,
     lastActivityAt: d.lastActivityAt,
+    ...(d.createdAt ? { createdAt: d.createdAt } : {}),
     lastFocusedAt: d.lastFocusedAt,
     live: !!live?.pid,
     model: d.model,
@@ -52,10 +54,11 @@ export interface PendingPatch {
   model?: string;
   effort?: string;
   ultracode?: boolean;
+  permissionMode?: string;
 }
 
 export const PENDING_TTL_MS = 4000;
-const PENDING_KEYS = ["model", "effort", "ultracode"] as const;
+const PENDING_KEYS = ["model", "effort", "ultracode", "permissionMode"] as const;
 type PendingKey = (typeof PENDING_KEYS)[number];
 
 /** One pending value: what was sent, when (press time), and until when it is shown. */
@@ -82,6 +85,7 @@ function matches(key: PendingKey, fileValue: unknown, pending: unknown): boolean
 
 export class Hub extends EventEmitter {
   store = new DesktopStore();
+  sidebar = new SidebarSettings();
   roster = new LiveRoster();
   snapshot: Snapshot = { chats: [], models: loadModels(), usage: { kind: "none" }, app: { installed: true, running: false } };
   /** Chats the user opened from the deck: id → time (counts as "seen"). */
@@ -98,6 +102,10 @@ export class Hub extends EventEmitter {
   private live = new Map<string, LiveSession>();
   private transcripts = new Map<string, string | undefined>();
   private warmTimer: NodeJS.Timeout | undefined;
+  /** Each chat's permission mode as last read, and per mode the one it had before it went into it (Plan Mode and
+   *  Bypass Permissions go back to it). */
+  private modes = new Map<string, string>();
+  private before = new Map<string, Map<string, string>>();
   /** New live usage (or its status): recompute at once. */
   private readonly onLiveUsage = (): void => this.refresh(true);
 
@@ -180,8 +188,40 @@ export class Hub extends EventEmitter {
     this.refresh(true);
   }
 
+  /** Make this chat the selected one now (the deck is about to open it) without counting it as seen: Switch Chat keys
+   *  step through chats faster than the app switches, and skipping past a finished chat keeps it "done". */
+  pick(id: string): void {
+    this.picked = { id, at: Date.now() };
+    this.refresh(true);
+  }
+
+  /** The mode a chat had before it went into `mode` (seen by the plugin while it ran), if known. */
+  modeBefore(id: string, mode: string): string | undefined {
+    return this.before.get(id)?.get(mode);
+  }
+
+  /** The chat goes (or is about to go) from `from` into `mode`: remember where it came from. */
+  noteModeBefore(id: string, mode: string, from: string | undefined): void {
+    if (!from || from === mode) return;
+    const m = this.before.get(id) ?? new Map<string, string>();
+    m.set(mode, from);
+    this.before.set(id, m);
+  }
+
+  /** Track mode changes in the chats' files: a chat remembers the mode it came from. */
+  private trackModes(raw: DesktopChat[]): void {
+    for (const d of raw) {
+      const mode = d.permissionMode;
+      if (!mode) continue;
+      this.noteModeBefore(d.id, mode, this.modes.get(d.id));
+      this.modes.set(d.id, mode);
+    }
+  }
+
   /** Forget deck picks, opened chats and pending values (tests). */
   forget(): void {
+    this.modes.clear();
+    this.before.clear();
     this.seen.clear();
     this.picked = undefined;
     this.shown = undefined;
@@ -307,6 +347,7 @@ export class Hub extends EventEmitter {
   refresh(force = false): void {
     const raw = this.store.read();
     const now = Date.now();
+    this.trackModes(raw);
     const chats = raw.map((d) => {
       let c = toChat(d, d.cliSessionId ? this.live.get(d.cliSessionId) : undefined, this.seen.get(d.id) ?? 0);
       if (c.status === "working" && c.cliSessionId) c.lastActivityAt = Math.max(c.lastActivityAt, this.transcriptMtime(c.cliSessionId));
@@ -330,9 +371,16 @@ export class Hub extends EventEmitter {
     this.usageByView.clear();
     const usage: Usage = computeUsage(selected, this.usagePref, now, usageLive.state.sample);
     this.usageByView.set(this.usagePref, usage);
+    // The sidebar's order uses the files' lastActivityAt (what the app sorts by), not the transcript clock above.
+    const fileActivity = new Map(raw.map((d) => [d.id, d.lastActivityAt]));
+    const sidebar = sidebarOrder(
+      chats.map((c) => ({ ...c, lastActivityAt: fileActivity.get(c.id) ?? c.lastActivityAt })),
+      this.sidebar.read(this.store.scope),
+    ).map((c) => c.id);
     this.snapshot = {
       ...this.snapshot,
       chats,
+      sidebar,
       selected,
       models: loadModels(),
       usage,

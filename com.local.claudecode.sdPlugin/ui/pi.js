@@ -16,9 +16,11 @@
 //                                                 (profiles, older settings) gets the dropdowns filled from it.
 //   • [data-chats]                                the live chat list (Activity), from the plugin's getChats replies
 //   • #cc-status                                  the status box: Claude app, Accessibility, selected chat, last result
-//                                                 (data-rows="keepAwake,result": KeepingYouAwake instead of the Claude rows)
+//                                                 (data-rows="keepAwake,result": KeepingYouAwake instead of the Claude rows;
+//                                                 "memory,result": the Memory key's Mac, and #cc-mem-fix with the
+//                                                 setup command while that Mac doesn't share its memory yet)
 //   • [data-live-usage]                           the Usage page's live usage: its status line #cc-live and, while
-//                                                 Claude Code is signed out, #cc-login with the sign-in command to copy
+//                                                 Claude Code is signed out (or on another account than the app), #cc-login with the sign-in command to copy
 //                                                 (#cc-login-cmd / #cc-login-copy)
 //
 // Plugin messages: sends {event:"getStatus"} / {event:"getChats"} (on load, then every 4 s while visible); the plugin
@@ -279,43 +281,46 @@
   const loginCmd = $("#cc-login-cmd");
   const loginCopy = $("#cc-login-copy");
 
-  /** Copy the sign-in command. It is selected first, so ⌘C works where the page may not write the clipboard. */
-  let copyTimer = 0;
-  function copyLogin() {
-    if (!loginCmd || !loginCopy) return;
-    const label = (text) => {
-      clearTimeout(copyTimer);
-      loginCopy.textContent = text;
-      copyTimer = setTimeout(() => (loginCopy.textContent = "Copy command"), 2500);
+  /** Copy a command shown in a <code> box (the sign-in command, the Memory page's setup command). It is selected first, so
+   *  ⌘C works where the page may not write the clipboard. */
+  function copier(code, button) {
+    let timer = 0;
+    return () => {
+      if (!code || !button) return;
+      const label = (text) => {
+        clearTimeout(timer);
+        button.textContent = text;
+        timer = setTimeout(() => (button.textContent = "Copy command"), 2500);
+      };
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      let copied = false;
+      try {
+        copied = document.execCommand("copy");
+      } catch {
+        copied = false;
+      }
+      if (copied) return label("Copied");
+      const cb = navigator.clipboard;
+      if (cb && typeof cb.writeText === "function") {
+        cb.writeText(str(code.textContent)).then(
+          () => label("Copied"),
+          () => label("Press ⌘C"),
+        );
+      } else label("Press ⌘C");
     };
-    const sel = window.getSelection();
-    const range = document.createRange();
-    range.selectNodeContents(loginCmd);
-    if (sel) {
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
-    let copied = false;
-    try {
-      copied = document.execCommand("copy");
-    } catch {
-      copied = false;
-    }
-    if (copied) return label("Copied");
-    const cb = navigator.clipboard;
-    if (cb && typeof cb.writeText === "function") {
-      cb.writeText(str(loginCmd.textContent)).then(
-        () => label("Copied"),
-        () => label("Press ⌘C"),
-      );
-    } else label("Press ⌘C");
   }
 
-  if (loginCopy) loginCopy.addEventListener("click", copyLogin);
+  if (loginCopy) loginCopy.addEventListener("click", copier(loginCmd, loginCopy));
   if (liveCell) fill(liveCell, dot(), client ? "Waiting for the plugin…" : "Open this panel from Stream Deck.");
 
   /** The live-usage status line (the plugin words it: "Live · updated 21:41", "Sign in once: run this in Terminal") and,
-   *  while Claude Code is signed out, the sign-in command. */
+   *  while Claude Code is signed out or on another account than the app, the sign-in command. */
   function renderLive() {
     if (!liveCell) return;
     const lu = status && status.liveUsage && typeof status.liveUsage === "object" ? status.liveUsage : null;
@@ -338,6 +343,8 @@
     access: ["Accessibility", "cc-s-access"],
     chat: ["Chat", "cc-s-chat"],
     keepAwake: ["Keep awake", "cc-s-awake"],
+    memory: ["Memory", "cc-s-memory"],
+    memoryAwake: ["Keep awake", "cc-s-mawake"],
     result: ["Last result", "cc-s-result"],
   };
   const rows = ((statusHost && statusHost.dataset.rows) || "app,access,chat,result")
@@ -357,6 +364,17 @@
   function cell(id) {
     return id ? document.getElementById(id) : null;
   }
+
+  // The Memory page's fix: the setup command to copy, shown while the other Mac doesn't share its memory yet.
+  const memFix = $("#cc-mem-fix");
+  const memCmd = $("#cc-mem-cmd");
+  const memCopy = $("#cc-mem-copy");
+  if (memCopy) memCopy.addEventListener("click", copier(memCmd, memCopy));
+  // …and its keep-awake setup command (another Mac, run there once with sudo).
+  const awakeFix = $("#cc-awake-fix");
+  const awakeCmd = $("#cc-awake-cmd");
+  const awakeCopy = $("#cc-awake-copy");
+  if (awakeCopy) awakeCopy.addEventListener("click", copier(awakeCmd, awakeCopy));
 
   /** "14:32" for a time later today. */
   const clock = (at) => new Date(num(at)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -398,6 +416,23 @@
       if (!k.installed) fill(cell("cc-s-awake"), dot("bad"), "KeepingYouAwake isn't installed", sub("Get it from keepingyouawake.app (or Homebrew), then press the key."), err);
       else if (k.active) fill(cell("cc-s-awake"), dot("good"), num(k.until) > 0 ? `On until ${clock(k.until)}` : "On", sub(k.pending ? "Switching…" : "Your Mac won't go to sleep."), err);
       else fill(cell("cc-s-awake"), dot(), "Off", sub(k.pending ? "Switching…" : k.running ? "KeepingYouAwake is running." : "KeepingYouAwake isn't running (turning on starts it)."), err);
+    }
+
+    const m = p.memory && typeof p.memory === "object" ? p.memory : null;
+    if (m) {
+      const tone = m.status === "live" ? "good" : m.status === "connecting" || m.status === "offline" ? "" : "bad";
+      fill(cell("cc-s-memory"), dot(tone), str(m.text), str(m.detail) ? sub(str(m.detail)) : "");
+      const cmd = str(m.fixCommand);
+      if (memFix) memFix.hidden = !cmd;
+      if (memCmd && cmd && memCmd.textContent !== cmd) memCmd.textContent = cmd;
+      // Keep awake: this Mac (KeepingYouAwake) or another Mac (its keep-awake control).
+      const a = m.awake && typeof m.awake === "object" ? m.awake : null;
+      const awakeCell = cell("cc-s-mawake");
+      if (awakeCell && awakeCell.parentElement) awakeCell.parentElement.hidden = !a;
+      if (a && awakeCell) fill(awakeCell, dot(a.on === true ? "good" : ""), str(a.text), str(a.detail) ? sub(str(a.detail)) : "");
+      const acmd = a ? str(a.fixCommand) : "";
+      if (awakeFix) awakeFix.hidden = !acmd;
+      if (awakeCmd && acmd && awakeCmd.textContent !== acmd) awakeCmd.textContent = acmd;
     }
 
     const r = p.result && typeof p.result === "object" ? p.result : null;

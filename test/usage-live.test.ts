@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { INBOX_OPEN, loginCommand, TURN_STARTED, UsageCli } from "../src/claude/usage-cli.ts";
+import type { AccountMismatch } from "../src/claude/accounts.ts";
 import { LiveUsage, type LiveUsageOptions, type LiveUsageState } from "../src/claude/usage-live.ts";
 import { CLI, FakeClaude, FakeClock, NEW_CLI, settle, SIGNED_OUT_RESPONSE, USAGE_RESPONSE } from "./fake-claude.ts";
 
@@ -24,13 +25,14 @@ function setup(o: { cli?: string | undefined; opts?: LiveUsageOptions } = {}) {
   fakes.push(fake);
   let cli: string | undefined = "cli" in o ? o.cli : CLI;
   const source = new UsageCli({ spawn: fake.spawn, findCli: () => cli, clock, workDir: () => "/private/usage-cli", env: { HOME: "/Users/me", CLAUDE_CODE_OAUTH_TOKEN: "x" }, sessionRecord: fake.sessionRecord });
-  const live = new LiveUsage({ source, clock }, o.opts);
+  let account: AccountMismatch | undefined;
+  const live = new LiveUsage({ source, clock, account: () => account }, o.opts);
   polls.push(live);
   const seen: LiveUsageState[] = [];
   live.on("change", () => seen.push(live.state));
   /** Request times since T0, in seconds. */
   const times = () => fake.usageTimes.map((t) => (t - T0) / S);
-  return { clock, fake, live, source, seen, times, setCli: (c: string | undefined) => (cli = c) };
+  return { clock, fake, live, source, seen, times, setCli: (c: string | undefined) => (cli = c), setAccount: (a: AccountMismatch | undefined) => (account = a) };
 }
 
 afterEach(() => {
@@ -231,6 +233,50 @@ describe("LiveUsage", () => {
     live.refreshNow(MIN);
     await settle();
     assert.deepEqual([times().slice(-1), live.state.status, live.state.message], [[961], "live", undefined]);
+  });
+
+  it("signed in to another account than the app: says which, ends the process, asks nothing until a sign-in matches", async () => {
+    const { clock, fake, live, times, setAccount } = setup();
+    live.setWatching(true);
+    await clock.advance(0);
+    const sample = live.state.sample;
+    setAccount({ cliOrg: "org-old", cliOrgName: "Old Org", appOrg: "org-new" });
+    await clock.advance(61 * S);
+    assert.equal(live.state.status, "wrong-account");
+    assert.equal(live.state.message, `Claude Code is signed in to “Old Org”, not the account the Claude app uses — run ${loginCommand(CLI)} in Terminal and sign in with the app's account`);
+    assert.equal(live.state.sample, sample, "the last numbers stay");
+    assert.equal(fake.last!.ended, true, "ended: a new process reads the new sign-in");
+    await clock.advance(9 * MIN);
+    assert.deepEqual(times(), [0], "nothing is asked while the accounts differ");
+    assert.equal(fake.procs.length, 1, "and nothing is started");
+    // Checked every minute, every 5 min after ten checks; the Usage page (open) checks once a minute.
+    await clock.advance(60 * S);
+    setAccount(undefined); // signed in with the app's account
+    live.refreshNow(MIN);
+    await settle();
+    assert.deepEqual([live.state.status, times().length, fake.procs.length], ["live", 2, 2]);
+  });
+
+  it("a mismatch before anything ran starts no Claude Code; without a known CLI the message points at the settings", async () => {
+    const { clock, fake, live, setAccount } = setup();
+    setAccount({ cliOrg: "a", appOrg: "b" });
+    live.setWatching(true);
+    await clock.advance(0);
+    assert.equal(live.state.status, "wrong-account");
+    assert.equal(live.state.message, "Claude Code is signed in to another organization, not the account the Claude app uses — sign it in again with the app's account (the Usage key's settings show how)");
+    assert.equal(fake.procs.length, 0);
+  });
+
+  it("an account check that throws is no verdict: live usage goes ahead", async () => {
+    const clock = new FakeClock(T0);
+    const fake = new FakeClaude(clock.now);
+    fakes.push(fake);
+    const source = new UsageCli({ spawn: fake.spawn, findCli: () => CLI, clock, workDir: () => "/private/usage-cli", env: { HOME: "/Users/me" }, sessionRecord: fake.sessionRecord });
+    const live = new LiveUsage({ source, clock, account: () => { throw new Error("EACCES"); } });
+    polls.push(live);
+    live.setWatching(true);
+    await clock.advance(0);
+    assert.equal(live.state.status, "live");
   });
 
   it("an error answer or one of another shape keeps the sample and the process, and is asked again next minute", async () => {

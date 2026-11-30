@@ -6,12 +6,15 @@ import {
   L,
   SLIDER,
   activityKey,
+  bypassKey,
+  designKey,
   dictateKey,
   effortKey,
   heroKey,
   modelKey,
   newChatKey,
   panelKey,
+  planModeKey,
   runSkillKey,
   sendPromptKey,
   sliderX,
@@ -227,8 +230,9 @@ describe("command keys", () => {
   });
 
   it("draws a different hero icon per panel, falling back for unknown ids", () => {
-    const all = ["review", "terminal", "browser", "files", "sideChat"].map((p) => panelKey(p));
-    assert.equal(new Set(all).size, 5);
+    const all = ["review", "terminal", "browser", "files", "sideChat", "plan"].map((p) => panelKey(p));
+    assert.equal(new Set(all).size, 6);
+    assert.equal(panelKey("plan"), heroKey("panel-plan"));
     assert.equal(panelKey("nope"), heroKey("panel-bottom"));
   });
 });
@@ -305,6 +309,33 @@ describe("model / effort / speed", () => {
     assert.match(speedKey({ state: "na" }), /fill-opacity="0.65"/);
     assert.match(speedKey({ state: "unavailable" }), /fill-opacity="0.65"/);
   });
+
+  it("draws Plan Mode as an accent clipboard when on, outlined when off, dim without a chat", () => {
+    const on = planModeKey({ state: "on" });
+    wellFormedKey(on);
+    assert.ok(on.includes(`fill="${C.accent}"`));
+    assert.ok(on.includes(`stroke="#000000"`), "the list is cut out of the solid board");
+    const off = planModeKey({ state: "off" });
+    assert.ok(off.includes(`fill="none" stroke="#FFFFFF"`));
+    assert.doesNotMatch(off, /fill-opacity/);
+    assert.match(planModeKey({ state: "na" }), /fill-opacity="0.65"/);
+    assert.equal(planModeKey({ state: "off" }), heroKey("plan"));
+  });
+
+  it("draws Bypass Permissions as an accent shield when on, outlined when off, dim without a chat", () => {
+    const on = bypassKey({ state: "on" });
+    wellFormedKey(on);
+    assert.ok(on.includes(`fill="${C.accent}"`));
+    assert.equal(bypassKey({ state: "off" }), heroKey("bypass"));
+    assert.match(bypassKey({ state: "na" }), /fill-opacity="0.65"/);
+  });
+
+  it("draws Claude Design as the pen nib", () => {
+    const s = designKey();
+    wellFormedKey(s);
+    assert.equal(s, heroKey("design"));
+    assert.match(s, /rotate\(45\)/);
+  });
 });
 
 // ───────────────────────────────────────────────────────────────────────── usage
@@ -348,11 +379,28 @@ describe("withBadge", () => {
     wellFormedKey(s);
     assert.equal(withBadge("not svg", "access"), "not svg");
   });
+
+  it("draws the same ⚠ for a key that needs attention (Usage: live usage needs a sign-in)", () => {
+    const base = usageKey({ kind: "context", percent: 42, line1: "420k / 1M" });
+    assert.equal(withBadge(base, "attention"), withBadge(base, "access"));
+    assert.notEqual(withBadge(base, "attention"), base);
+  });
 });
 
 describe("layout constants", () => {
   it("matches the screenshot grid", () => {
     assert.deepEqual([...L.body.baselines], [78, 100, 122]);
     assert.equal(L.pad, 16);
+  });
+});
+
+describe("Start Agent key", () => {
+  it("rocket + name, or just a big rocket", async () => {
+    const { agentKey } = await import("../src/render/keys.ts");
+    assert.ok(agentKey({ name: "Release" }).includes(">Release<"));
+    const icon = agentKey({ name: "Release", iconOnly: true });
+    assert.ok(!icon.includes("Release"), "no name");
+    assert.ok(icon.includes("scale(3.25)"), "hero-size rocket");
+    assert.ok(agentKey({ name: "Release", iconOnly: true, armed: true }).includes(">Press again<"), "armed still says so");
   });
 });

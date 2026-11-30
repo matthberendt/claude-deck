@@ -3,12 +3,19 @@
 import type { JsonObject } from "@elgato/utils";
 import { ACTIONS } from "../catalog.ts";
 import { ActivityAction } from "./activity.ts";
+import { AgentAction } from "./agent.ts";
+import { ArchiveAction } from "./archive.ts";
 import type { ClaudeAction } from "./base.ts";
+import { BypassAction } from "./bypass.ts";
+import { ChatNavAction } from "./chat-nav.ts";
+import { DesignAction } from "./design.ts";
 import { DictateAction } from "./dictate.ts";
 import { EffortAction } from "./effort.ts";
 import { KeepAwakeAction } from "./keep-awake.ts";
+import { MemoryAction } from "./memory.ts";
 import { ModelAction } from "./model.ts";
 import { NewChatAction } from "./new-chat.ts";
+import { PlanModeAction } from "./plan-mode.ts";
 import { PowerAction } from "./power.ts";
 import { RunSkillAction } from "./run-skill.ts";
 import { SendPromptAction } from "./send-prompt.ts";
@@ -20,18 +27,25 @@ import { UsageAction } from "./usage.ts";
 
 export const ACTION_CLASSES: Record<string, new () => ClaudeAction<JsonObject>> = {
   activity: ActivityAction,
+  "chat-nav": ChatNavAction,
   "new-chat": NewChatAction,
+  agent: AgentAction,
   dictate: DictateAction,
   "send-prompt": SendPromptAction,
   steer: SteerAction,
   "run-skill": RunSkillAction,
   stop: StopAction,
+  archive: ArchiveAction,
   model: ModelAction,
   effort: EffortAction,
   speed: SpeedAction,
+  "plan-mode": PlanModeAction,
+  bypass: BypassAction,
   usage: UsageAction,
   "toggle-panel": TogglePanelAction,
   "keep-awake": KeepAwakeAction,
+  memory: MemoryAction,
+  design: DesignAction,
   power: PowerAction,
 } as unknown as Record<string, new () => ClaudeAction<JsonObject>>;
 

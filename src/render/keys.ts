@@ -4,6 +4,7 @@
 //   hero icon    ~64 px centred              time       17 px grey, right-aligned at x = 128, baseline 33
 // Pure module (unit-tested with plain node).
 
+import type { Pressure } from "../system/memory.ts";
 import type { Chat, ChatStatus, Usage } from "../types.ts";
 import { type IconName, icon } from "./icons.ts";
 import { C, SIZE, bgRect, clamp, dimVeil, fadeDefs, fitPrefix, n, relTime, svg, text, textBlock, textWidth, titleCase, wrapLines } from "./kit.ts";
@@ -69,30 +70,43 @@ export const STATUS_STYLE: Record<ChatStatus, { tile: string; icon: IconName; co
   idle: { tile: C.tile.idle, icon: "chat", color: C.greyDim },
 };
 
+/** Top-right of a chat tile: "+12 -3" for a finished chat with changes, else how long ago it was active ("5m"). */
+function chatCorner(chat: Chat, now: number): string {
+  const { size, right, baseline } = L.time;
+  const diff = chat.status === "done" && chat.diff && (chat.diff.added > 0 || chat.diff.removed > 0) ? chat.diff : undefined;
+  if (!diff) return text(right, baseline, relTime(now - (chat.lastActivityAt || now)), { size, fill: C.grey, anchor: "end" });
+  const del = diff.removed > 0 ? `-${diff.removed}` : "";
+  const add = diff.added > 0 ? `+${diff.added}` : "";
+  let out = "";
+  if (del) out += text(right, baseline, del, { size, fill: C.red, anchor: "end" });
+  if (add) out += text(del ? right - textWidth(del, size) - 5 : right, baseline, add, { size, fill: C.green, anchor: "end" });
+  return out;
+}
+
 /** Activity tile: status colour, status icon, time (or +added -removed) top-right, chat title on 3 lines. */
 export function activityKey(chat: Chat | undefined, o: { selected?: boolean; now?: number } = {}): string {
   if (!chat) return doc(bgRect(C.bg) + hero("chat", C.empty));
   const st = STATUS_STYLE[chat.status] ?? STATUS_STYLE.idle;
-  let out = bgRect(st.tile) + corner(st.icon, st.color);
-
-  const { size, right, baseline } = L.time;
-  const diff = chat.status === "done" && chat.diff && (chat.diff.added > 0 || chat.diff.removed > 0) ? chat.diff : undefined;
-  if (diff) {
-    const del = diff.removed > 0 ? `-${diff.removed}` : "";
-    const add = diff.added > 0 ? `+${diff.added}` : "";
-    if (del) out += text(right, baseline, del, { size, fill: C.red, anchor: "end" });
-    if (add) out += text(del ? right - textWidth(del, size) - 5 : right, baseline, add, { size, fill: C.green, anchor: "end" });
-  } else {
-    const now = o.now ?? Date.now();
-    out += text(right, baseline, relTime(now - (chat.lastActivityAt || now)), { size, fill: C.grey, anchor: "end" });
-  }
-
+  let out = bgRect(st.tile) + corner(st.icon, st.color) + chatCorner(chat, o.now ?? Date.now());
   out += body(chat.title || "New chat", st.tile);
   if (o.selected) {
     const b = L.border;
     out += `<rect x="${n(b / 2)}" y="${n(b / 2)}" width="${n(SIZE - b)}" height="${n(SIZE - b)}" rx="18" fill="none" stroke="${C.white}" stroke-width="${n(b)}"/>`;
   }
   return doc(out);
+}
+
+/**
+ * Switch Chat: the chat a press goes to, as an Activity tile with an arrow (↑ more recent, ↓ older) in place of the
+ * status icon — in the status colour when the chat needs you (orange) or finished (green). Nothing that way (the
+ * newest / oldest chat is selected): a dimmed arrow.
+ */
+export function chatNavKey(direction: "up" | "down", chat: Chat | undefined, o: { now?: number } = {}): string {
+  const arrow: IconName = direction === "up" ? "arrow-up" : "arrow-down";
+  if (!chat) return heroKey(arrow, C.white, { dim: true });
+  const st = STATUS_STYLE[chat.status] ?? STATUS_STYLE.idle;
+  const color = chat.status === "done" || chat.status === "waiting" ? st.color : C.white;
+  return doc(bgRect(st.tile) + corner(arrow, color) + chatCorner(chat, o.now ?? Date.now()) + body(chat.title || "New chat", st.tile));
 }
 
 // ───────────────────────────────────────────────────────────────────────── command keys
@@ -127,6 +141,19 @@ export function stopKey(o: { enabled: boolean }): string {
   const size = 92; // disc Ø ≈ 84 px (22 of the 24 grid units)
   return doc(bgRect(C.bg) + icon("stop", { x: (SIZE - size) / 2, y: (SIZE - size) / 2, size, color: C.white, fill: true }) + (o.enabled ? "" : dimVeil()));
 }
+
+/**
+ * Start Agent: rocket (coral) + the key's name at the bottom, or (`iconOnly`) just a big rocket. Armed by a first
+ * press: "Press again" in coral instead of the name. Without instructions: dimmed.
+ */
+export function agentKey(o: { name: string; armed?: boolean; empty?: boolean; iconOnly?: boolean }): string {
+  if (o.armed) return doc(bgRect(C.bg) + corner("rocket", C.accent) + body("Press again", C.bg, { align: "bottom", fill: C.accent }));
+  if (o.iconOnly) return heroKey("rocket", C.accent, { dim: o.empty });
+  return doc(bgRect(C.bg) + corner("rocket", C.accent) + body(o.name || "Agent", C.bg, { align: "bottom" }) + (o.empty ? dimVeil() : ""));
+}
+
+/** Archive box; dim without a chat or while the chat is working (the app won't archive it then). */
+export const archiveKey = (o: { enabled: boolean }): string => heroKey("archive", C.white, { dim: !o.enabled });
 
 // ───────────────────────────────────────────────────────────────────────── model / effort / speed
 
@@ -207,6 +234,27 @@ export function speedKey(o: { state: SpeedKeyState }): string {
   return heroKey("bolt", C.white, { fill: false, dim: o.state !== "off" });
 }
 
+// ───────────────────────────────────────────────────────────────────────── plan mode / bypass / Claude Design
+
+export type PlanModeKeyState = "on" | "off" | "na";
+
+/** Clipboard with a checklist: accent filled while the selected chat is in Plan mode, white outline when it isn't,
+ *  dimmed without a chat. */
+export function planModeKey(o: { state: PlanModeKeyState }): string {
+  if (o.state === "on") return heroKey("plan", C.accent, { fill: true });
+  return heroKey("plan", C.white, { fill: false, dim: o.state === "na" });
+}
+
+/** Shield with a slash: accent filled while the selected chat runs in Bypass permissions, white outline when it
+ *  doesn't, dimmed without a chat. */
+export function bypassKey(o: { state: PlanModeKeyState }): string {
+  if (o.state === "on") return heroKey("bypass", C.accent, { fill: true });
+  return heroKey("bypass", C.white, { fill: false, dim: o.state === "na" });
+}
+
+/** The vector pen nib (Claude Design). */
+export const designKey = (): string => heroKey("design");
+
 // ───────────────────────────────────────────────────────────────────────── keep awake
 
 export type KeepAwakeKeyState = "on" | "off" | "na";
@@ -230,11 +278,15 @@ export function keepAwakeKey(o: { state: KeepAwakeKeyState; remaining?: string }
 
 const USAGE_LABEL: Record<Usage["kind"], string> = { weekly: "Weekly", "5-hour": "5-hour", context: "Context", none: "Usage" };
 
-/** Label, big percentage, two grey lines, vertical bar on the right (grey track, white fill from the bottom). */
-export function usageKey(u: Usage): string {
-  const bar = { x: 118, w: 8, top: 16, bottom: 128 };
+/**
+ * Meter key (Usage, Memory): label, big percentage, two grey lines, vertical bar on the right (grey track, filled
+ * from the bottom in `barFill`). No percentage: "—" and an empty bar.
+ */
+function meterKey(o: { label: string; percent?: number; line1?: string; line2?: string; barFill?: string; badge?: string }): string {
+  // A badge (top right) pushes the bar down below it.
+  const bar = { x: 118, w: 8, top: o.badge ? 46 : 16, bottom: 128 };
   const textW = bar.x - 6 - L.pad;
-  const pct = typeof u.percent === "number" && Number.isFinite(u.percent) ? u.percent : undefined;
+  const pct = typeof o.percent === "number" && Number.isFinite(o.percent) ? o.percent : undefined;
   /** One line at `size`, shrunk by up to 2 px when that makes it fit ("resets 00:00", "as of May 30" keep their last
    *  digit), else clipped. */
   const line = (s: string | undefined, y: number, size: number, fill: string): string => {
@@ -246,26 +298,47 @@ export function usageKey(u: Usage): string {
   };
 
   let out = bgRect(C.bg);
-  out += line(USAGE_LABEL[u.kind] ?? "Usage", 33, 17, C.white);
+  out += line(o.label, 33, 17, C.white);
   let big = 30;
   const pctText = pct === undefined ? "—" : `${Math.round(pct)}%`;
   while (big > 22 && textWidth(pctText, big) > textW) big -= 1;
   out += text(L.pad, 72, pctText, { size: big, fill: C.white });
-  out += line(u.line1 ?? (pct === undefined ? "No data" : undefined), 101, 17, C.grey);
-  out += line(u.line2, 123, 17, C.grey);
+  out += line(o.line1, 101, 17, C.grey);
+  out += line(o.line2, 123, 17, C.grey);
 
   const h = bar.bottom - bar.top;
   out += `<rect x="${bar.x}" y="${bar.top}" width="${bar.w}" height="${h}" rx="${bar.w / 2}" fill="${C.track}"/>`;
   if (pct !== undefined && pct > 0) {
     const fh = Math.max(bar.w, (clamp(pct, 0, 100) / 100) * h);
-    out += `<rect x="${bar.x}" y="${n(bar.bottom - fh)}" width="${bar.w}" height="${n(fh)}" rx="${bar.w / 2}" fill="${C.white}"/>`;
+    out += `<rect x="${bar.x}" y="${n(bar.bottom - fh)}" width="${bar.w}" height="${n(fh)}" rx="${bar.w / 2}" fill="${o.barFill ?? C.white}"/>`;
   }
-  return doc(out);
+  return doc(out + (o.badge ?? ""));
+}
+
+/** Label, big percentage, two grey lines, vertical bar on the right (grey track, white fill from the bottom). */
+export function usageKey(u: Usage): string {
+  const pct = typeof u.percent === "number" && Number.isFinite(u.percent) ? u.percent : undefined;
+  return meterKey({ label: USAGE_LABEL[u.kind] ?? "Usage", percent: pct, line1: u.line1 ?? (pct === undefined ? "No data" : undefined), line2: u.line2 });
+}
+
+// ───────────────────────────────────────────────────────────────────────── memory
+
+/** Memory pressure colours (Activity Monitor's: green, yellow, red). The memory key's cup: see memoryKey. */
+export const PRESSURE_FILL: Record<Pressure, string> = { normal: C.green, warning: C.warn, critical: C.red };
+
+/**
+ * Memory: the Mac's label ("M4"), Memory Used in %, "11.5 / 16 GB", swap or memory pressure, and a bar in the
+ * pressure colour. Without a sample: "—" and why ("Offline", "Needs SSH key").
+ */
+export function memoryKey(o: { label: string; percent?: number; line1?: string; line2?: string; pressure?: Pressure; awake?: boolean }): string {
+  // Kept awake (another Mac, sleep disabled): KeepingYouAwake's steaming cup in coral, top right.
+  const badge = o.awake ? icon("cup", { x: 101, y: 8, size: 32, color: C.accent, strokeWidth: 2.4, fill: true }) : undefined;
+  return meterKey({ label: o.label, percent: o.percent, line1: o.line1, line2: o.line2, barFill: PRESSURE_FILL[o.pressure ?? "normal"], ...(badge ? { badge } : {}) });
 }
 
 // ───────────────────────────────────────────────────────────────────────── panels
 
-export type PanelId = "review" | "terminal" | "browser" | "files" | "sideChat";
+export type PanelId = "review" | "terminal" | "browser" | "files" | "sideChat" | "plan";
 
 export const PANEL_ICON: Record<PanelId, IconName> = {
   review: "panel-review",
@@ -273,6 +346,7 @@ export const PANEL_ICON: Record<PanelId, IconName> = {
   browser: "panel-browser",
   files: "panel-files",
   sideChat: "panel-side-chat",
+  plan: "panel-plan",
 };
 
 export const panelKey = (panelId: PanelId | string): string => heroKey(PANEL_ICON[panelId as PanelId] ?? "panel-bottom");
@@ -280,11 +354,12 @@ export const panelKey = (panelId: PanelId | string): string => heroKey(PANEL_ICO
 // ───────────────────────────────────────────────────────────────────────── badges
 
 /**
- * Overlay a small ⚠ (top-right) on a key image, e.g. while Accessibility permission is missing. The corner is first
- * painted in the key's background colour so the badge never sits on top of a time or diff.
+ * Overlay a small ⚠ (top-right) on a key image: "access" while Accessibility permission is missing, "attention" when
+ * the key needs the user (a Usage key whose live usage needs a sign-in). The corner is first painted in the key's
+ * background colour so the badge never sits on top of a time or diff.
  */
-export function withBadge(keySvg: string, kind: "access"): string {
-  if (kind !== "access") return keySvg;
+export function withBadge(keySvg: string, kind: "access" | "attention"): string {
+  if (kind !== "access" && kind !== "attention") return keySvg;
   const at = keySvg.lastIndexOf("</svg>");
   if (at < 0) return keySvg;
   const bg = /<rect x="0" y="0" width="144" height="144" fill="(#[0-9A-Fa-f]{6})"/.exec(keySvg)?.[1] ?? C.bg;

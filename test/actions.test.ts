@@ -21,11 +21,31 @@ import {
   type PlacedKey,
   pressText,
   skillLabel,
+  bypassState,
+  liveNeedsUser,
+  planModeState,
   speedState,
   USAGE_NO_DATA,
   usageFor,
 } from "../src/actions/logic.ts";
-import { activityPosition, DEFAULT_MODEL_SLOTS, modelPlan, modelSlots, panelId, slotDefault, type UsageView, usageView } from "../src/actions/settings.ts";
+import {
+  activityPosition,
+  DEFAULT_MODEL_SLOTS,
+  DESIGN_URL,
+  designUrl,
+  modelPlan,
+  modelSlots,
+  panelId,
+  BYPASS_EXITS,
+  bypassExit,
+  MODE_EXIT_FALLBACK,
+  PLAN_EXITS,
+  planExit,
+  slotDefault,
+  type UsageView,
+  usageView,
+  webUrl,
+} from "../src/actions/settings.ts";
 import * as catalog from "../src/claude/catalog.ts";
 import type { ActionResult, Chat, ModelInfo, Usage } from "../src/types.ts";
 
@@ -287,6 +307,52 @@ describe("speedState", () => {
   it("is unavailable without fast mode or without a chat", () => {
     assert.equal(speedState(chat({ model: "claude-sonnet-5-5", fast: true }), MODELS), "unavailable");
     assert.equal(speedState(undefined, MODELS), "unavailable");
+  });
+});
+
+describe("Plan Mode / Claude Design", () => {
+  it("Plan Mode is on while the chat is in Plan, n/a without a chat", () => {
+    assert.equal(planModeState(chat({ permissionMode: "plan" })), "on");
+    assert.equal(planModeState(chat({ permissionMode: "bypassPermissions" })), "off");
+    assert.equal(planModeState(chat({})), "off");
+    assert.equal(planModeState(undefined), "na");
+  });
+
+  it("leaves Plan for the previous mode unless the key names one (every one is a row of the app's mode menu)", () => {
+    assert.equal(planExit(undefined), "previous");
+    assert.equal(planExit({ exitTo: "auto" }), "auto");
+    assert.equal(planExit({ exitTo: "plan" as never }), "previous", "not back into Plan");
+    assert.equal(planExit({ exitTo: "junk" as never }), "previous");
+    for (const m of PLAN_EXITS.filter((x) => x !== "previous")) assert.ok(catalog.MODE_LABEL[m], m);
+    assert.ok(catalog.MODE_LABEL[MODE_EXIT_FALLBACK]);
+    assert.equal(catalog.MODE_LABEL.plan, "Plan");
+  });
+
+  it("Bypass Permissions: on while the chat runs in Bypass permissions; leaves for the previous mode unless set", () => {
+    assert.equal(bypassState(chat({ permissionMode: "bypassPermissions" })), "on");
+    assert.equal(bypassState(chat({ permissionMode: "plan" })), "off");
+    assert.equal(bypassState(undefined), "na");
+    assert.equal(bypassExit(undefined), "previous");
+    assert.equal(bypassExit({ exitTo: "plan" }), "plan");
+    assert.equal(bypassExit({ exitTo: "bypassPermissions" as never }), "previous", "not back into Bypass");
+    for (const m of BYPASS_EXITS.filter((x) => x !== "previous")) assert.ok(catalog.MODE_LABEL[m], m);
+    assert.equal(catalog.MODE_LABEL.bypassPermissions, "Bypass permissions");
+  });
+
+  it("Claude Design opens claude.ai/design, or the key's own web address", () => {
+    assert.equal(DESIGN_URL, "https://claude.ai/design");
+    assert.equal(designUrl(undefined), DESIGN_URL);
+    assert.equal(designUrl({ url: "  " }), DESIGN_URL);
+    assert.equal(designUrl({ url: "claude.ai/design/p/abc" }), "https://claude.ai/design/p/abc");
+    assert.equal(designUrl({ url: "javascript:alert(1)" }), DESIGN_URL);
+    assert.equal(webUrl("http://localhost:5173/x"), "http://localhost:5173/x");
+    for (const bad of ["file:///etc/passwd", "claude://code/new", "mailto:a@b.c", "https://", ""]) assert.equal(webUrl(bad), undefined, bad);
+  });
+
+  it("live usage needs the user when Claude Code is signed out or on another account", () => {
+    assert.equal(liveNeedsUser("signed-out"), true);
+    assert.equal(liveNeedsUser("wrong-account"), true);
+    for (const s of ["idle", "starting", "live", "no-cli", "no-answer", "error", "blocked"]) assert.equal(liveNeedsUser(s), false, s);
   });
 });
 

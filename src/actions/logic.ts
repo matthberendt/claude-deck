@@ -2,9 +2,10 @@
 
 import { DEFAULT_EFFORT_CYCLE, EFFORT_LABEL, effortStopsFor, modelInfo, modelName } from "../claude/catalog.ts";
 import { BUILTIN_SKILLS } from "../claude/extras.ts";
-import type { KeepAwakeKeyState } from "../render/keys.ts";
-import { countdown } from "../render/kit.ts";
+import type { KeepAwakeKeyState, PlanModeKeyState } from "../render/keys.ts";
+import { countdown, gbNumber } from "../render/kit.ts";
 import type { KeepAwakeState } from "../system/keep-awake.ts";
+import type { MemoryState, Pressure } from "../system/memory.ts";
 import type { Chat, ModelInfo, Usage } from "../types.ts";
 import { str, USAGE_VIEWS, type UsageView } from "./settings.ts";
 
@@ -47,6 +48,73 @@ export function assignPositions(keys: PlacedKey[]): Map<string, number> {
 
 /** The chat shown at a 1-based position. */
 export const chatAt = (chats: Chat[], position: number): Chat | undefined => (position >= 1 ? chats[position - 1] : undefined);
+
+// ── Switch Chat ─────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The chat a Switch Chat key goes to: one row up or down from `selectedId` in `chats` (the sidebar's order). No
+ * selected chat (or one that isn't listed) → the top chat. Undefined past either end (the list doesn't wrap).
+ */
+export function neighborChat(chats: Chat[], selectedId: string | undefined, direction: "up" | "down"): Chat | undefined {
+  const i = selectedId === undefined ? -1 : chats.findIndex((c) => c.id === selectedId);
+  if (i < 0) return chats[0];
+  return chats[direction === "up" ? i - 1 : i + 1];
+}
+
+/**
+ * Switch Chat keeps the order it steps through while you step: opening a chat can move it to the top of its sidebar
+ * section (the app bumps its last activity when it reconnects the chat), which would make the next press jump. The
+ * hold lasts while presses keep coming (each one renews it) and the app still shows the chat the last press opened.
+ */
+export interface NavHold {
+  /** Chat ids in the order of the first press. */
+  order: string[];
+  /** The chat the last press opened. */
+  at: string;
+  until: number;
+}
+
+/** The list a Switch Chat key steps through and the chat it steps from: the held order while the hold lasts, else
+ *  the sidebar's order now (no sidebar order = the chat list as it is) and the selected chat. */
+export function navState(
+  chats: Chat[],
+  sidebar: readonly string[] | undefined,
+  selectedId: string | undefined,
+  hold: NavHold | undefined,
+  now: number,
+): { order: Chat[]; at: string | undefined } {
+  const byId = new Map(chats.map((c) => [c.id, c]));
+  const pick = (ids: readonly string[]) => ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+  if (hold && now < hold.until && selectedId === hold.at) return { order: pick(hold.order), at: hold.at };
+  return { order: sidebar ? pick(sidebar) : chats, at: selectedId };
+}
+
+/**
+ * Run `fn` one call at a time, latest wins: a call made while one is running replaces any call still waiting, and
+ * every caller gets the result of the last call that ran (Switch Chat: presses faster than the app switches open
+ * only the chat they ended on).
+ */
+export function latestOnly<T, R>(fn: (arg: T) => Promise<R>): (arg: T) => Promise<R> {
+  let next: { arg: T } | undefined;
+  let running: Promise<R> | undefined;
+  return (arg) => {
+    next = { arg };
+    running ??= (async () => {
+      let result!: R;
+      try {
+        while (next) {
+          const { arg: a } = next;
+          next = undefined;
+          result = await fn(a);
+        }
+      } finally {
+        running = undefined;
+      }
+      return result;
+    })();
+    return running;
+  };
+}
 
 // ── Model ───────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -163,6 +231,17 @@ export function speedState(chat: Chat | undefined, models: ModelInfo[]): SpeedSt
   return chat.fast ? "on" : "off";
 }
 
+// ── Plan Mode / Bypass Permissions ───────────────────────────────────────────────────────────────────────────────────────────
+
+/** "on" while the selected chat is in `mode` (a just-picked mode shows at once), "na" without a chat. */
+export function modeState(chat: Chat | undefined, mode: string): PlanModeKeyState {
+  if (!chat) return "na";
+  return chat.permissionMode === mode ? "on" : "off";
+}
+
+export const planModeState = (chat: Chat | undefined): PlanModeKeyState => modeState(chat, "plan");
+export const bypassState = (chat: Chat | undefined): PlanModeKeyState => modeState(chat, "bypassPermissions");
+
 // ── Keep Awake ──────────────────────────────────────────────────────────────────────────────────────────
 
 /** What a Keep Awake key shows for KeepingYouAwake's state (a pending press shows its outcome), at time `now`. */
@@ -173,6 +252,9 @@ export function keepAwakeView(s: KeepAwakeState, now: number): { state: KeepAwak
 }
 
 // ── Usage ───────────────────────────────────────────────────────────────────────────────────────────────
+
+/** Live usage can't go on without the user: Claude Code is signed out, or signed in to another account than the app. */
+export const liveNeedsUser = (status: string): boolean => status === "signed-out" || status === "wrong-account";
 
 export function nextUsageView(view: UsageView): UsageView {
   const i = USAGE_VIEWS.indexOf(view);
@@ -202,4 +284,65 @@ export function skillLabel(skill: string | undefined): string {
   const name = (skill ?? "").replace(/^\/+/, "").trim();
   if (!name) return "";
   return BUILTIN_SKILLS.find((s) => s.name === name)?.label ?? titleCase(name);
+}
+
+// ── Memory ──────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface MemoryKeyView {
+  label: string;
+  /** Memory Used, % of installed RAM (undefined without a sample). */
+  percent?: number;
+  line1?: string;
+  line2?: string;
+  /** Memory pressure (the bar's colour); undefined without a sample. */
+  pressure?: Pressure;
+  /** The key needs the user (the other Mac doesn't share yet / the name isn't valid): ⚠ badge. */
+  attention: boolean;
+  /** Another Mac kept awake (sleep disabled): the cup. */
+  awake?: boolean;
+}
+
+/** "MacBook-Pro-M4.local" / "m4.local:5000" → "MacBook-Pro-M4" / "m4" (a label before the Mac said its chip). */
+export function hostLabel(host: string): string {
+  return host.replace(/:\d+$/, "").replace(/\.local\.?$/i, "");
+}
+
+/** What a Memory key says without a sample (two short lines: the key's text column is ~96 px wide). */
+const MEMORY_PROBLEM: Record<Exclude<MemoryState["status"], "live">, { line1: string; line2?: string; attention: boolean }> = {
+  connecting: { line1: "Connecting…", attention: false },
+  "not-shared": { line1: "Not shared", line2: "yet", attention: true },
+  offline: { line1: "Offline", attention: false },
+  error: { line1: "No data", attention: false },
+};
+
+/**
+ * The Memory key: label (the key's own, else the Mac's chip, else the host), Memory Used in % with "used / total GB",
+ * and memory pressure (when it isn't normal) or swap in use. `host` undefined = the setting isn't a valid Mac name.
+ */
+export function memoryView(state: MemoryState | undefined, label: string, host: string | undefined): MemoryKeyView {
+  const name = label || state?.stats?.chip || (host ? hostLabel(host) : host === "" ? "This Mac" : "Memory");
+  if (host === undefined) return { label: name, line1: "Check host", attention: true };
+  const st = state?.status === "live" ? state.stats : undefined;
+  if (!st || !state) {
+    const { line1, line2, attention } = MEMORY_PROBLEM[state && state.status !== "live" ? state.status : "connecting"];
+    return { label: name, line1, ...(line2 ? { line2 } : {}), attention };
+  }
+  const percent = st.total > 0 ? (st.used / st.total) * 100 : undefined;
+  const line2 =
+    st.pressure === "critical"
+      ? "Pressure critical"
+      : st.pressure === "warning"
+        ? "Pressure high"
+        : st.swapUsed >= 0.1 * 1024 ** 3
+          ? `Swap ${gbNumber(st.swapUsed)} GB`
+          : undefined;
+  return {
+    label: name,
+    ...(percent !== undefined ? { percent } : {}),
+    line1: `${gbNumber(st.used)} / ${gbNumber(st.total)} GB`,
+    ...(line2 ? { line2 } : {}),
+    pressure: st.pressure,
+    attention: false,
+    ...(state.awake ? { awake: true } : {}),
+  };
 }

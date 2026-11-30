@@ -2,8 +2,8 @@
 //   • Open a chat:   claude://code/continue?session=<local id>   (the link the app's own Dock menu uses)
 //   • New chat:      claude://code/new[?q=…&folder=…]            (documented: support.claude.com/en/articles/14729294)
 //   • Everything else goes through macOS Accessibility (System Events) with the JXA program in ax.ts: the app's own
-//     shortcuts (https://code.claude.com/docs/en/desktop#keyboard-shortcuts), its effort slider, and its prompt box,
-//     found in the window's accessibility tree. The Claude app has no control API, so this needs Accessibility
+//     shortcuts (https://code.claude.com/docs/en/desktop#keyboard-shortcuts), its effort slider, its menus (mode,
+//     View options) and its prompt box, found in the window's accessibility tree. The Claude app has no control API, so this needs Accessibility
 //     permission for Stream Deck (macOS asks on first use).
 // All automation runs one job at a time (a single queue). Every keystroke first checks that Claude is the frontmost
 // app (it is brought forward only when it isn't), so nothing is ever typed into another application. Esc is only ever
@@ -37,6 +37,7 @@ export type ControlError =
   | "focus-lost" // the prompt box lost keyboard focus before Return: nothing was sent
   | "draft-not-empty" // configured text, but the user has a draft in the box
   | "prompt-empty" // nothing to send
+  | "draft-mismatch" // the box doesn't hold the text it should (a new chat's pre-filled prompt): nothing was sent
   | "paste-failed"
   | "effort-not-open" // ⌘⇧E didn't open the effort slider
   | "effort-range" // the slider has a different number of stops than the model's catalog entry
@@ -44,6 +45,11 @@ export type ControlError =
   | "effort-stuck"
   | "model-menu-not-open" // ⌘⇧I didn't move focus into the model menu: no digit was typed
   | "menu-not-found"
+  | "menu-not-open" // the mode menu / View options menu didn't open: nothing was picked
+  | "button-not-found" // no View options button (⋮) in the chat's title bar
+  | "item-not-found" // the menu has no such row (closed again, nothing changed)
+  | "item-disabled"
+  | "item-stuck" // the row was pressed but the menu stayed open (closed again)
   | "cancelled" // the job's own check (ChatOpts.guard) stopped it before any key went out
   | "failed";
 
@@ -155,6 +161,7 @@ export const MESSAGES: Record<ControlError, string> = {
   "focus-lost": "The cursor left Claude's prompt box before Return, so nothing was sent.",
   "draft-not-empty": "The prompt box already has text — send or clear it first.",
   "prompt-empty": "The prompt box is empty.",
+  "draft-mismatch": "The new chat didn't show its instructions in the prompt box, so nothing was sent.",
   "paste-failed": "The text didn't arrive in Claude's prompt box, so nothing was sent.",
   "effort-not-open": "Claude's effort slider didn't open (⌘⇧E), so nothing was changed.",
   "effort-range": "Claude's effort slider has different levels than expected, so nothing was changed.",
@@ -162,6 +169,11 @@ export const MESSAGES: Record<ControlError, string> = {
   "effort-stuck": "Claude's effort slider didn't move to the new level.",
   "model-menu-not-open": "Claude's model menu didn't open (⌘⇧I), so nothing was changed.",
   "menu-not-found": "menu item not found",
+  "menu-not-open": "Claude's menu didn't open, so nothing was changed.",
+  "button-not-found": "Couldn't find the View options button (⋮) in the chat's title bar. Open a chat in the Code tab and press again.",
+  "item-not-found": "That item isn't in Claude's menu, so nothing was changed.",
+  "item-disabled": "That item is turned off in Claude's menu, so nothing was changed.",
+  "item-stuck": "Claude's menu didn't take the choice, so nothing was changed.",
   cancelled: "Nothing was sent.",
   failed: "Couldn't send the keys to Claude.",
 };
@@ -189,6 +201,9 @@ export interface JxaReply {
   to?: number;
   max?: number;
   closed?: boolean;
+  /** menu: the rows the menu had (name, " ✓" when checked, " (off)" when disabled) and the one picked. */
+  items?: string[];
+  picked?: string;
   pressed?: number;
   visited?: number;
   ms?: number;
@@ -221,35 +236,50 @@ export async function runJxa(req: JxaRequest, timeoutMs = 10_000): Promise<JxaRe
   return { ...reply, error: errorCode, errorCode, ...result(errorCode, reply.detail) };
 }
 
-// ── Prompt box location cache ───────────────────────────────────────────────────────────────────────────
+// ── Location cache (prompt box, View options button) ────────────────────────────────────────────────────
 
 export const uiCacheFile = (): string =>
   process.env.CLAUDE_CODE_DECK_UI_CACHE || path.join(os.homedir(), ".config", "claude-code-deck", "ui-cache.json");
 
-let promptPath: number[] | null | undefined; // undefined = not loaded yet
+/** Elements whose index path is cached: the prompt box, the title bar's View options button (⋮). */
+export type CachedElement = "prompt" | "viewOptions";
+const CACHED: readonly CachedElement[] = ["prompt", "viewOptions"];
+
+/** Paths and when each was saved; undefined = not loaded yet. */
+let uiPaths: Map<CachedElement, { path: number[] | null; savedAt: number }> | undefined;
 
 const isPath = (v: unknown): v is number[] => Array.isArray(v) && v.length <= 80 && v.every((n) => Number.isInteger(n) && n >= 0);
 
-export function cachedPromptPath(): number[] | null {
-  if (promptPath === undefined) {
+function loadPaths(): Map<CachedElement, { path: number[] | null; savedAt: number }> {
+  if (!uiPaths) {
+    uiPaths = new Map();
     try {
-      const d = JSON.parse(fs.readFileSync(uiCacheFile(), "utf8")) as { prompt?: { path?: unknown } };
-      promptPath = isPath(d.prompt?.path) ? d.prompt!.path : null;
+      const d = JSON.parse(fs.readFileSync(uiCacheFile(), "utf8")) as Partial<Record<CachedElement, { path?: unknown; savedAt?: unknown }>>;
+      for (const k of CACHED) {
+        const e = d[k];
+        if (isPath(e?.path)) uiPaths.set(k, { path: e.path, savedAt: typeof e.savedAt === "number" ? e.savedAt : 0 });
+      }
     } catch {
-      promptPath = null;
+      // none yet
     }
   }
-  return promptPath;
+  return uiPaths;
 }
 
-function storePromptPath(p: number[] | null): void {
-  cachedPromptPath();
-  if (JSON.stringify(p) === JSON.stringify(promptPath)) return;
-  promptPath = p;
+export function cachedPath(name: CachedElement): number[] | null {
+  return loadPaths().get(name)?.path ?? null;
+}
+
+export const cachedPromptPath = (): number[] | null => cachedPath("prompt");
+
+function storePath(name: CachedElement, p: number[] | null): void {
+  const all = loadPaths();
+  if (JSON.stringify(p) === JSON.stringify(all.get(name)?.path ?? null)) return;
+  all.set(name, { path: p, savedAt: Date.now() });
   try {
     const f = uiCacheFile();
     fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(f, JSON.stringify({ version: 1, prompt: { path: p, savedAt: Date.now() } }), { mode: 0o600 });
+    fs.writeFileSync(f, JSON.stringify({ version: 1, ...Object.fromEntries(all) }), { mode: 0o600 });
   } catch {
     // the memory copy still works
   }
@@ -257,16 +287,16 @@ function storePromptPath(p: number[] | null): void {
 
 /** Tests: forget the in-memory copy (the next use re-reads the file). */
 export function resetUiCache(): void {
-  promptPath = undefined;
+  uiPaths = undefined;
   warming = undefined;
   warmMissAt = 0;
 }
 
 /** Keep the cache in step with what the JXA program found (a miss keeps the old path: it seeds the next search;
  *  a cached box that wouldn't take focus is dropped, so the retry searches again). */
-function learn(reply: JxaReply): void {
-  if (reply.stale) storePromptPath(null);
-  else if (isPath(reply.path)) storePromptPath(reply.path);
+function learn(reply: JxaReply, name: CachedElement = "prompt"): void {
+  if (reply.stale) storePath(name, null);
+  else if (isPath(reply.path)) storePath(name, reply.path);
 }
 
 let warming: Promise<void> | undefined;
@@ -322,6 +352,33 @@ export function openNewChat(opts: { prompt?: string; folder?: string } = {}): Pr
   return serial(async () => {
     const r = await openUrl(newChatLink(opts));
     return r.code === 0 ? { ok: true, message: "ok" } : { ok: false, error: "failed", message: `Couldn't open a new chat: ${r.stderr.trim()}` };
+  });
+}
+
+/** How long a new agent chat gets to show its pre-filled prompt, and how often the box is checked. */
+export const agentTiming = { firstMs: 800, everyMs: 600, tries: 8 };
+
+/**
+ * Start a new chat that runs on its own: claude://code/new with the folder and the prompt (the app pre-fills the new
+ * chat's prompt box with it — a link never sends), then Return — but only once the box holds that very prompt
+ * ("expect"), so Return can never go to the chat that was shown before. Queued like every other switch.
+ */
+export function startAgentChat(opts: { prompt: string; folder?: string }): Promise<PromptResult> {
+  return serial(async () => {
+    const early = await prepare({}, true);
+    if (early) return early;
+    const o = await openUrl(newChatLink(opts));
+    if (o.code !== 0) return { ok: false, error: "failed", message: `Couldn't open a new chat: ${o.stderr.trim()}` };
+    let last: Awaited<ReturnType<typeof runJxa>> | undefined;
+    for (let i = 0; i < agentTiming.tries; i++) {
+      await sleep(i === 0 ? agentTiming.firstMs : agentTiming.everyMs);
+      last = await runJxa({ op: "prompt", path: cachedPromptPath(), text: undefined, submit: true, requireEmpty: false, expect: opts.prompt }, PROMPT_TIMEOUT_MS);
+      learn(last);
+      if (last.ok) return { ok: true, message: "ok", cleared: last.cleared };
+      // The new chat's page may still be on its way: its box missing, empty, or still the old chat's.
+      if (!["draft-mismatch", "prompt-empty", "prompt-not-found", "focus-failed"].includes(String(last.errorCode))) break;
+    }
+    return { ok: false, error: last?.errorCode ?? "failed", message: last?.message ?? "Couldn't start the agent." };
   });
 }
 
@@ -400,6 +457,39 @@ export function pickModel(menuIndex: number, opts: ChatOpts = {}): Promise<RunRe
   });
 }
 
+/** A menu pickFromMenu opens: the mode menu (⌘⇧M) or the title bar's View options (⋮) menu. */
+export type MenuName = "mode" | "viewOptions";
+
+/** The View options button's label (its AXDescription). */
+export const VIEW_OPTIONS = "View options";
+
+export interface MenuResult extends RunResult {
+  /** The rows the menu had ("Plan ✓", "Runs (off)"), when it opened. */
+  items?: string[];
+  /** The row that was picked. */
+  picked?: string;
+  /** What the program saw when it failed (focus, …), for the log. */
+  detail?: string;
+}
+
+const MENU_TIMEOUT_MS = 30_000; // a cache miss searches the window for the View options button (up to ~15 s)
+
+/**
+ * Open one of Claude's menus and pick the row named `item`: the mode menu through its shortcut, View options by
+ * pressing its button (found like the prompt box, its place cached). A row that isn't there changes nothing — the menu
+ * is closed again (never with Esc) and `items` says what it had. `dryRun` only reads the rows.
+ */
+export function pickFromMenu(menu: MenuName, item: string, opts: ChatOpts & { dryRun?: boolean } = {}): Promise<MenuResult> {
+  return serial(async () => {
+    const early = await prepare(opts);
+    if (early) return early;
+    const how = menu === "mode" ? { key: keySpec(shortcut("modeMenu")) } : { button: VIEW_OPTIONS, path: cachedPath("viewOptions"), ...(opts.scan === false ? { scan: false } : {}) };
+    const r = await runJxa({ op: "menu", item, ...how, ...(opts.dryRun ? { dryRun: true } : {}) }, MENU_TIMEOUT_MS);
+    if (menu === "viewOptions") learn(r, "viewOptions");
+    return { ok: r.ok, error: r.errorCode, message: r.message, items: r.items, picked: r.picked, ...(r.detail ? { detail: r.detail } : {}) };
+  });
+}
+
 const KEY_CODES: Record<string, number> = { return: 36, enter: 36, escape: 53, esc: 53, tab: 48, space: 49, delete: 51, up: 126, down: 125, left: 123, right: 124 };
 
 /** JXA form of a key: a key code for named keys, else the character. */
@@ -445,6 +535,7 @@ export const SHORTCUTS = {
   files: { key: "f", mods: ["cmd", "shift"] as Mod[] },
   sideChat: { key: ";", mods: ["cmd"] as Mod[] },
   sidebar: { key: "b", mods: ["cmd"] as Mod[] },
+  archive: { key: "a", mods: ["cmd", "alt"] as Mod[] }, // the app's archive_code_session_chord (Code tab; not while working)
 } as const;
 
 export type ShortcutName = keyof typeof SHORTCUTS;

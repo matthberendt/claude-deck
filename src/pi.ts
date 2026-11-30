@@ -15,7 +15,7 @@ import os from "node:os";
 import streamDeck from "@elgato/streamdeck";
 import type { JsonValue } from "@elgato/utils";
 import { lastResultFor, type StampedResult } from "./actions/core.ts";
-import { activityPosition } from "./actions/settings.ts";
+import { activityPosition, memoryHost, type MemorySettings } from "./actions/settings.ts";
 import { PLUGIN_UUID } from "./catalog.ts";
 import { listSkills } from "./claude/extras.ts";
 import { findClaudeCli } from "./claude/paths.ts";
@@ -24,6 +24,7 @@ import { usageLive } from "./claude/usage-live.ts";
 import { hub } from "./hub.ts";
 import { chatItems, folderItems, modelItems, modelSlotItems, type PiEvent, type PiStatus, piRequest, skillItems, statusPayload } from "./pi-core.ts";
 import { keepAwake } from "./system/keep-awake.ts";
+import { memory } from "./system/memory.ts";
 
 const PREFIX = `${PLUGIN_UUID}.`;
 /** A PI can ask before the plugin has processed its propertyInspectorDidAppear; replies wait this long for it. */
@@ -103,6 +104,21 @@ function claudeCli(): string | undefined {
   return cliFound.cli;
 }
 
+/** A Memory key's Mac and its feed's state (undefined host = the setting isn't a valid network name). */
+function memoryOf(settings: MemorySettings | undefined): { host: string | undefined; state?: ReturnType<typeof memory.state>; token?: string } {
+  const host = memoryHost(settings);
+  if (host === undefined) return { host };
+  let token: string | undefined;
+  if (host) {
+    try {
+      token = memory.awakeToken(host);
+    } catch (err) {
+      log.warn(`keep-awake token: ${String(err)}`);
+    }
+  }
+  return { host, state: memory.state(host), ...(token ? { token } : {}) };
+}
+
 export function buildStatus(actionId: string, contextId: string): PiStatus {
   const act = actionOf(actionId);
   const inst = act?.instance(contextId);
@@ -113,7 +129,8 @@ export function buildStatus(actionId: string, contextId: string): PiStatus {
     result: inst?.lastResult ?? lastResultFor(contextId),
     controller: inst?.controller,
     follow: actionId === "activity" ? followOf(contextId) : undefined,
-    keepAwake: keepAwake.state, // statusPayload passes it on to Keep Awake pages only
+    keepAwake: keepAwake.state, // statusPayload passes it on to Keep Awake pages (and this Mac's Memory page) only
+    memory: actionId === "memory" ? memoryOf(inst?.settings as MemorySettings | undefined) : undefined,
     // Usage pages only (statusPayload drops it elsewhere): read the app's file only for them.
     liveUsage: actionId === "usage" ? { state: usageLive.state, watching: usageLive.watching, appSampleAt: readPlanUsage()?.at, cli: claudeCli(), now: Date.now() } : undefined,
   });
@@ -162,7 +179,7 @@ export async function handlePiMessage(actionId: string, ev: unknown): Promise<vo
   await loadRegistry();
   if (req.event === "getStatus") {
     recheckAccess();
-    if (actionId === "usage" && usageLive.state.status === "signed-out") usageLive.refreshNow(SIGN_IN_RECHECK_MS);
+    if (actionId === "usage" && (usageLive.state.status === "signed-out" || usageLive.state.status === "wrong-account")) usageLive.refreshNow(SIGN_IN_RECHECK_MS);
     await sendTo(contextId, buildStatus(actionId, contextId), REPLY_WAIT_MS);
     return;
   }
@@ -197,6 +214,7 @@ function schedulePush(): void {
 
 hub.on("change", schedulePush);
 keepAwake.on("change", schedulePush);
+memory.on("change", schedulePush);
 usageLive.on("change", schedulePush);
 streamDeck.ui.onDidAppear((ev) => {
   sentFor = ev.action.id;

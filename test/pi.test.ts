@@ -101,6 +101,14 @@ describe("liveUsageLine (Usage page)", () => {
     // Without a CLI in the state: the one the plugin found, else plain claude.
     assert.equal(line({ status: "signed-out" }, { cli: "/opt/homebrew/bin/claude" }).loginCommand, "/opt/homebrew/bin/claude auth login");
     assert.equal(line({ status: "signed-out" }).loginCommand, "claude auth login");
+    // Signed in to another account than the app: the same command, and which account it is on.
+    const wrong = line({ status: "wrong-account", message: `Claude Code is signed in to “Old Org”, not the account the Claude app uses — run '${CLI}' auth login in Terminal and sign in with the app's account`, cli: CLI }, { appSampleAt: APP_AT });
+    assert.deepEqual(wrong, {
+      tone: "bad",
+      text: "Sign in with the Claude app's account: run this in Terminal",
+      detail: "Claude Code is signed in to “Old Org”, not the account the Claude app uses · Keys show the Claude app's saved numbers (as of 12:39) meanwhile.",
+      loginCommand: `'${CLI}' auth login`,
+    });
     for (const status of ["idle", "starting", "live", "no-cli", "no-answer", "error", "blocked"] as const) {
       assert.equal(line({ status, cli: CLI }).loginCommand, undefined, `${status}: no sign-in command`);
     }
@@ -382,22 +390,29 @@ describe("check-pi on the real pages", () => {
   it("passes", () => {
     const { problems, pages } = checkPi();
     assert.deepEqual(problems, []);
-    assert.equal(pages.length, 14);
+    assert.equal(pages.length, 21);
     const keys = Object.fromEntries(pages.map((p) => [p.id, p.settings]));
     assert.deepEqual(keys, {
       activity: ["position"],
+      "chat-nav": ["direction"],
       "new-chat": ["folder", "prompt"],
+      agent: ["confirm", "deliver", "folder", "look", "name", "prompt"],
       dictate: [],
       "send-prompt": ["prompt"],
       steer: ["text"],
       "run-skill": ["args", "skill"],
       stop: [],
+      archive: [],
       model: ["mode", "model", "slot1", "slot2", "slot3", "slot4", "slots"],
       effort: ["cycle", "level", "mode"],
       speed: [],
+      "plan-mode": ["exitTo"],
+      bypass: ["exitTo"],
       usage: ["view"],
       "toggle-panel": ["panel"],
       "keep-awake": ["duration", "mode"],
+      memory: ["host", "label"],
+      design: ["url"],
       power: [],
     });
   });
@@ -440,7 +455,7 @@ describe("check-pi catches mistakes", () => {
     has(/ui\/usage\.html: options for "view" should be .*missing context/);
     has(/ui\/keep-awake\.html: options for "mode" should be toggle, on, off \(missing off\) \(unknown fixed\)/);
     has(/ui\/keep-awake\.html: data-show-if value "never" is not a mode value/);
-    has(/ui\/keep-awake\.html: data-rows lists "keepawake", which isn't a status row \(ui\/pi\.js ROWS: app, access, chat, keepAwake, result\)/);
+    has(/ui\/keep-awake\.html: data-rows lists "keepawake", which isn't a status row \(ui\/pi\.js ROWS: app, access, chat, keepAwake, memory, memoryAwake, result\)/);
     has(/ui\/keep-awake\.html: the status box should show the keepAwake row/);
     has(/ui\/dictate\.html: data-rows lists "keepAwake", but only the Keep Awake page/);
     has(/ui\/pi\.css: refers to https:\/\/fonts\.example\.com/);

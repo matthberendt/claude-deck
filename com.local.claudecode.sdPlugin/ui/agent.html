@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Claude Code · Start Agent</title>
+  <link rel="stylesheet" href="./pi.css" />
+  <script src="./vendor/sdpi-components.js"></script>
+</head>
+<body data-action="agent">
+  <sdpi-item label="Name">
+    <sdpi-textfield setting="name" placeholder="Agent"></sdpi-textfield>
+  </sdpi-item>
+  <sdpi-item label="Key shows">
+    <sdpi-select setting="look" default="name">
+      <option value="name">Rocket and name</option>
+      <option value="icon">Rocket only</option>
+    </sdpi-select>
+  </sdpi-item>
+  <sdpi-item label="Press">
+    <sdpi-select setting="deliver" default="new">
+      <option value="new">Start a new chat and send it</option>
+      <option value="paste">Paste into the open chat (not sent)</option>
+    </sdpi-select>
+  </sdpi-item>
+  <div data-show-if="deliver=new">
+    <sdpi-item label="Folder">
+      <sdpi-textfield setting="folder" placeholder="Optional"></sdpi-textfield>
+    </sdpi-item>
+    <sdpi-item>
+      <sdpi-select data-copy-to="folder" datasource="getFolders" hot-reload show-refresh loading="Loading folders…" placeholder="Recent chat folders…"></sdpi-select>
+    </sdpi-item>
+    <p class="cc-hint">Where the agent works (the new chat's folder). Empty: the Claude app's default.</p>
+  </div>
+  <sdpi-item label="Instructions">
+    <sdpi-textarea setting="prompt" rows="10"></sdpi-textarea>
+  </sdpi-item>
+  <p class="cc-hint" data-show-if="deliver=new">Sent as the new chat's first message — the agent starts on it right away, in the folder's permission mode.</p>
+  <p class="cc-hint" data-show-if="deliver=paste">Pasted into the prompt box of the chat open in Claude, where the cursor is — you look it over and press Return.</p>
+  <sdpi-item label="Start">
+    <sdpi-select setting="confirm" default="twice">
+      <option value="twice">Press twice (first press arms it)</option>
+      <option value="once">One press</option>
+    </sdpi-select>
+  </sdpi-item>
+  <div id="cc-status"></div>
+  <script src="./pi.js"></script>
+</body>
+</html>

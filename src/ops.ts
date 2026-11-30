@@ -8,13 +8,16 @@
 // it opens the chat and tries once more. The first, no-open attempt never searches the window for the prompt box
 // (seconds): only the retry, with the chat opened, does.
 
-import { DEFAULT_EFFORT_CYCLE, DEFAULT_MODEL_SLOTS, EFFORT_LABEL, effortStopsFor, loadModels, modelInfo } from "./claude/catalog.ts";
+import { DEFAULT_EFFORT_CYCLE, DEFAULT_MODEL_SLOTS, EFFORT_LABEL, effortStopsFor, loadModels, MODE_LABEL, modelInfo } from "./claude/catalog.ts";
 import {
   type ChatOpts,
   type ControlError,
   dictation,
   type EffortResult,
+  type MenuResult,
   openNewChat,
+  openUrl,
+  pickFromMenu,
   pickModel,
   pressKeys,
   type RunResult,
@@ -22,10 +25,12 @@ import {
   shortcut,
   type ShortcutName,
   showChat,
+  startAgentChat,
   typeIntoPrompt,
 } from "./claude/control.ts";
 import type { DesktopChat } from "./claude/desktop-store.ts";
 import { hub, type PendingPatch, sameModel } from "./hub.ts";
+import { type BypassExit, MODE_EXIT_FALLBACK, type PanelId, type PlanExit, webUrl } from "./actions/settings.ts";
 import type { ActionResult, Chat, ModelInfo } from "./types.ts";
 
 const ok = (message: string): ActionResult => ({ ok: true, message, feedback: "ok" });
@@ -138,11 +143,149 @@ export async function dictate(): Promise<ActionResult> {
   return r.ok ? ok("Dictation") : failed(r);
 }
 
-/** A panel's shortcut. (Never "stop": Esc is the Stop key's alone.) */
-export async function togglePanel(panel: Exclude<ShortcutName, "stop">): Promise<ActionResult> {
+/** A panel's shortcut (never "stop": Esc is the Stop key's alone). Plan has none: it is the "Plan" row of the title
+ *  bar's View options menu, which the app shows once the chat has a plan. When that menu can't be worked and the chat
+ *  is in Plan mode, the app's own /plan opens the pane instead (outside Plan mode /plan would switch the mode). */
+export async function togglePanel(panel: Exclude<ShortcutName, "stop"> | PanelId): Promise<ActionResult> {
   const s = hub.snapshot.selected;
+  if (panel === "plan") {
+    // The button search may take a moment the first time (then its place is cached): no fail-fast first attempt.
+    const r = await onChat(s, (o) => pickFromMenu("viewOptions", MODE_LABEL.plan!, { ...o, scan: undefined }), ["button-not-found", "menu-not-open"]);
+    if (r.ok) return ok("Plan pane");
+    if (r.error === "item-not-found") return fail(`${s ? `“${s.title}”` : "This chat"} has no plan yet — Claude writes one in Plan mode.${menuRows(r)}`);
+    if (s?.permissionMode === "plan" && r.error && MENU_MISSES.includes(r.error)) {
+      const p = await slashPlan(s);
+      if (p.ok) return ok(`Plan pane (typed /plan; View options: ${r.error}${r.detail ? `, ${r.detail}` : ""})`);
+    }
+    return menuFailed(r);
+  }
   const r = await onChat(s, (o) => pressKeys([shortcut(panel)], o));
   return r.ok ? ok("sent") : failed(r);
+}
+
+/** " (Menu: A, B, C)" for a log line: what a menu offered when the row wasn't there. */
+const menuRows = (r: MenuResult): string => (r.items?.length ? ` (Menu: ${r.items.map((i) => i.slice(0, 28)).join(", ")})` : "");
+
+/** Menu failures where nothing was picked: the menu didn't open, its button or the row wasn't found, or the row
+ *  didn't take the press (the menu was closed again). */
+const MENU_MISSES: ControlError[] = ["menu-not-open", "button-not-found", "item-not-found", "item-stuck"];
+
+/** A menu failure, with what the program saw (for the log and the Property Inspector). */
+const menuFailed = (r: MenuResult): ActionResult => (r.detail ? fail(`${failed(r).message} (${r.detail})`) : failed(r));
+
+/** The app's own /plan, typed into the selected chat's prompt box (refused while it holds a draft): it switches the
+ *  chat to Plan mode and opens the Plan pane when the chat has a plan. */
+const slashPlan = (s: Chat) => onChat(s, (o) => typeIntoPrompt("/plan", { submit: true, requireEmpty: true, ...o }), PROMPT_RETRY);
+
+// ── Agents ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** Start Agent: a new chat in `folder` (empty = the app's default) that starts on `prompt` at once. */
+export async function startAgent(opts: { name: string; prompt: string; folder?: string }): Promise<ActionResult> {
+  const prompt = opts.prompt.trim();
+  if (!prompt) return fail(`“${opts.name}” has no instructions yet — add them in the key's settings.`);
+  const r = await startAgentChat({ prompt, ...(opts.folder ? { folder: opts.folder } : {}) });
+  if (!r.ok) return failed(r);
+  return ok(r.cleared === false ? `Started “${opts.name}” — Claude hasn't taken the prompt yet` : `Started “${opts.name}”`);
+}
+
+/** Paste a key's text into the prompt box of the chat open in Claude, without sending it (a draft already there
+ *  stays; the text goes in at the cursor). */
+export async function pasteIntoChat(name: string, text: string): Promise<ActionResult> {
+  const t = text.trim();
+  if (!t) return fail(`“${name}” has no text yet — add it in the key's settings.`);
+  const s = selectedOrFail();
+  if ("ok" in s) return s;
+  const r = await onChat(s, (o) => typeIntoPrompt(t, { submit: false, requireEmpty: false, ...o }), PROMPT_RETRY);
+  return r.ok ? ok(`Pasted “${name}” into “${short(s.title)}”`) : failed(r);
+}
+
+// ── Archive ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** How long the session file gets to say a chat was archived (an object so tests can shorten it). */
+export const archiveTiming = { confirmMs: 3000, pollMs: 150 };
+
+/**
+ * Archive the selected chat: the app's own ⌘⌥A, which archives the chat shown in the Code tab — and does nothing
+ * while it is working, so a working chat is refused here (checked again right before the keys go out). Without
+ * opening the chat, the keys only go out while Claude shows a Code chat (the cached prompt box validates). Confirmed
+ * by the chat's file (isArchived); the app may ask first (e.g. about a worktree) and then it says so.
+ */
+export async function archiveChat(): Promise<ActionResult> {
+  const s = selectedOrFail();
+  if ("ok" in s) return s;
+  if (s.status === "working") return fail(`“${short(s.title)}” is still working — stop it first (Claude doesn't archive a working chat).`);
+  const stillIdle = (): string | undefined =>
+    hub.snapshot.chats.find((c) => c.id === s.id)?.status === "working" ? `“${short(s.title)}” started working, so it wasn't archived.` : undefined;
+  const r = await onChat(s, (o) => pressKeys([shortcut("archive")], { ...o, guard: stillIdle, checkPrompt: true }), ["prompt-not-found"]);
+  if (!r.ok) return failed(r);
+  for (let waited = 0; waited < archiveTiming.confirmMs; waited += archiveTiming.pollMs) {
+    await new Promise((res) => setTimeout(res, archiveTiming.pollMs));
+    if (hub.store.readOne(s.id)?.archived) {
+      hub.refresh(true);
+      return ok(`Archived “${short(s.title)}”`);
+    }
+  }
+  return fail(`Claude didn't archive “${short(s.title)}” — it may be asking something in the app.`);
+}
+
+// ── Permission modes (Plan Mode, Bypass Permissions) ─────────────────────────────────────────────────────
+
+/**
+ * A mode key: a chat that isn't in `target` goes into it; one that is goes back — to `exitTo`, or for "previous" to
+ * the mode it had before (MODE_EXIT_FALLBACK when the plugin doesn't know it). Picked in the app's mode menu (⌘⇧M);
+ * the session file confirms it in the background (`onLate` on a miss).
+ */
+export async function toggleMode(target: "plan" | "bypassPermissions", exitTo: string = "previous", onLate?: LateHandler): Promise<ActionResult> {
+  const s = selectedOrFail();
+  if ("ok" in s) return s;
+  if (s.permissionMode !== target) return setPermissionMode(s, target, onLate);
+  const back = exitTo === "previous" ? (hub.modeBefore(s.id, target) ?? MODE_EXIT_FALLBACK) : exitTo;
+  return setPermissionMode(s, back, onLate);
+}
+
+/** Plan Mode: into Plan, or back out of it. */
+export const togglePlanMode = (exitTo: PlanExit = "previous", onLate?: LateHandler): Promise<ActionResult> => toggleMode("plan", exitTo, onLate);
+
+/** Bypass Permissions: into Bypass permissions (no permission prompts), or back out of it. */
+export const toggleBypass = (exitTo: BypassExit = "previous", onLate?: LateHandler): Promise<ActionResult> => toggleMode("bypassPermissions", exitTo, onLate);
+
+/** Switch the chat's permission mode by picking its row in the app's mode menu. */
+export async function setPermissionMode(s: Chat, mode: string, onLate?: LateHandler): Promise<ActionResult> {
+  const label = MODE_LABEL[mode];
+  if (!label) return fail(`“${mode}” isn't a mode of Claude's mode menu.`);
+  if (s.permissionMode === mode && !s.pending) return ok(`Already in ${label}`);
+  hub.noteModeBefore(s.id, mode, s.permissionMode);
+  const key = `mode|${s.id}`;
+  const gen = bump(key);
+  const pressAt = Date.now();
+  hub.setPending(s.id, { permissionMode: mode }, PENDING_HOLD_MS);
+  const r = await onChat(s, (o) => pickFromMenu("mode", label, o), ["menu-not-open"]);
+  let via = "";
+  let slash = "";
+  if (!r.ok && mode === "plan" && r.error && MENU_MISSES.includes(r.error)) {
+    // Into Plan without the menu: the app's own /plan does the same (and shows the plan, when there is one).
+    const p = await slashPlan(s);
+    if (p.ok) via = ` (typed /plan; mode menu: ${r.error}${r.detail ? `, ${r.detail}` : ""})`;
+    else slash = ` /plan wasn't typed either: ${p.message}`;
+  }
+  if (!r.ok && !via) {
+    if (generation.get(key) === gen) hub.clearPending(s.id, ["permissionMode"]);
+    if (r.error === "menu-not-open") return fail(`Claude's mode menu didn't open (⌘⇧M), so nothing was changed.${r.detail ? ` (${r.detail})` : ""}${slash}`);
+    if (r.error === "item-not-found" || r.error === "item-disabled") return fail(`Claude's mode menu doesn't offer ${label} for this chat, so nothing was changed.${menuRows(r)}${slash}`);
+    return fail(`${menuFailed(r).message}${slash}`);
+  }
+  confirmLater(key, gen, s.id, ["permissionMode"], pressAt, (c) => c.permissionMode === mode, via ? `Typed /plan, but the chat didn't switch to Plan.` : `Picked ${label} in Claude's mode menu, but the chat didn't switch.`, onLate);
+  return ok(`${label}${via}`);
+}
+
+// ── Claude Design ───────────────────────────────────────────────────────────────────────────────────────
+
+/** Open a web page (Claude Design) in the default browser. Only http(s) addresses. */
+export async function openWebPage(url: string, name = "the page"): Promise<ActionResult> {
+  const href = webUrl(url);
+  if (!href) return fail(`“${url}” isn't a web address (https://…).`);
+  const r = await openUrl(href);
+  return r.code === 0 ? ok(`Opened ${name}`) : fail(`Couldn't open ${href}: ${r.stderr.trim() || `open exited with ${r.code}`}`);
 }
 
 // ── Background confirmation ─────────────────────────────────────────────────────────────────────────────
