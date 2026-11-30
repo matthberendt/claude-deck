@@ -11,6 +11,12 @@
 //     last). Left / Right move one stop and apply at once; ⌘⇧E again closes it. Number keys do nothing there.
 //   • ⌘⇧I opens the model menu; a digit picks that row. The digit is only typed once focus has moved off the text
 //     input it was in (evidence the menu opened): otherwise it would land in the prompt box or the terminal.
+//   • ⌘⇧M opens the mode menu (Manual, Accept edits, Plan, Auto, Bypass permissions — Auto may come first) and the
+//     chat header's ⋮ "View options" (an AXPopUpButton next to "More options for <chat>", ~28 levels deep) opens the
+//     panes menu (its "Plan" row, shown once the chat has a plan, toggles the Plan pane). Measured 2026-10-08: ⌘⇧M
+//     moves focus into the menu and picking "Plan" / "Bypass permissions" by name works. Rows are read as AXMenuItems
+//     in an AXMenu; failures name what the program saw. A window with Browser panes is slow to read (~30 ms per
+//     element), so the button's place is cached like the prompt box.
 //   • Esc stops a running response — so this program never presses Esc unless the caller explicitly asks for it
 //     (the Stop key).
 // Safety: before every keystroke the Claude process must be frontmost (else it throws "not-frontmost" and stops).
@@ -19,16 +25,19 @@
 //
 // Requests ({ op, bundle, … }):
 //   locate  { path? }                                     find the prompt box, read-only (no activation, no keys)
-//   prompt  { path?, scan?, text?, submit, requireEmpty } focus the box; paste text and/or press Return
+//   prompt  { path?, scan?, text?, submit, requireEmpty, expect? }  focus the box; paste text and/or press Return
+//                                                         (expect: only when the box already holds that text)
 //   effort  { target, stops? }                            move the effort slider to stop `target`
 //   model   { index }                                     ⌘⇧I, then digit index+1 (only once the menu has focus)
+//   menu    { key? | button?, path?, item, dryRun? }      open a menu (⌘⇧M, or the View options button), pick a row by
+//                                                         name; a missing row changes nothing (the menu is closed again)
 //   keys    { keys: [{ code? | key?, mods? }], gap?, checkPath? }  plain shortcuts (panels, fast mode, Esc for Stop)
 //   dictate { path?, scan?, menu, items }                 focus the box, then click the dictation menu item
 // `scan: false` = use the cached path only (fail fast with prompt-not-found instead of searching the window).
 // `checkPath` = press nothing unless that cached path still points at a visible prompt box (a Code chat is shown).
-// Replies: { ok, error?, detail?, path?, stale?, rescanned?, draft?, cleared?, from?, to?, max?, closed?, ms }.
+// Replies: { ok, error?, detail?, path?, stale?, rescanned?, draft?, cleared?, from?, to?, max?, closed?, items?, picked?, ms }.
 //
-// Pure helpers (planPrompt, arrowPlan) are plain functions in the same source, so tests evaluate this exact text.
+// Pure helpers (planPrompt, arrowPlan, itemIndex) are plain functions in the same source, so tests evaluate this exact text.
 
 export const JXA_SOURCE = String.raw`
 var MODS = { cmd: "command down", ctrl: "control down", shift: "shift down", alt: "option down" };
@@ -48,6 +57,9 @@ function fail(code, extra) { throw new Fail(code, extra); }
 /** What to do with the prompt box: paste text and/or press Return, or why not. */
 function planPrompt(draft, text, opts) {
   var hasDraft = String(draft || "").trim() !== "";
+  // "expect": act only on a box that already holds this text (a new chat the app pre-filled from a link), so a box
+  // still showing another chat is never touched.
+  if (typeof opts.expect === "string" && !holds(draft, opts.expect)) return { error: "draft-mismatch" };
   if (typeof text === "string" && text.trim() !== "") {
     if (opts.requireEmpty && hasDraft) return { error: "draft-not-empty" };
     return { paste: true, submit: !!opts.submit };
@@ -68,6 +80,18 @@ function draftOf(value) { return String(value || "").replace(/\n$/, ""); }
 
 /** Whitespace-insensitive form of a text (the box may render line breaks differently). */
 function norm(s) { return String(s || "").replace(/\s+/g, " ").trim(); }
+
+/** The menu row named "label": exactly that, else followed by its description or shortcut ("Plan Create a plan
+ *  before…"); a leading quick-key digit ("3 Plan") ignored, case-insensitive. -1 when there is none. */
+function itemIndex(names, label) {
+  var want = norm(label).toLowerCase();
+  if (!want) return -1;
+  var clean = [];
+  for (var i = 0; i < names.length; i++) clean.push(norm(names[i]).replace(/^\d\s+/, "").toLowerCase());
+  for (var j = 0; j < clean.length; j++) if (clean[j] === want) return j;
+  for (var k = 0; k < clean.length; k++) if (clean[k].indexOf(want + " ") === 0) return k;
+  return -1;
+}
 
 /** Does a value read from the box hold the pasted text (its first 40 characters)? Unreadable values never do. */
 function holds(value, text) {
@@ -152,17 +176,20 @@ function childRoles(el) {
   return [];
 }
 
-/** Depth-first under root (its child skipIdx excluded): index path of the first visible prompt box, or null. */
-function dfs(root, rootPath, skipIdx, st) {
+/** What a search looks for: elements of these roles that pass a test (the prompt box, the View options button). */
+var PROMPT_MATCH = { roles: { AXTextArea: 1 }, test: function (el) { return descOf(el) === "Prompt"; } };
+
+/** Depth-first under root (its child skipIdx excluded): index path of the first visible match, or null. */
+function dfs(root, rootPath, skipIdx, st, match) {
   var stack = [{ el: root, path: rootPath, skip: skipIdx }];
   while (stack.length) {
     var node = stack.pop();
     if (++st.visited > st.budget || Date.now() > st.deadline) { st.exhausted = true; return null; }
     var roles = childRoles(node.el);
     for (var i = 0; i < roles.length; i++) {
-      if (i === node.skip || roles[i] !== "AXTextArea") continue;
+      if (i === node.skip || match.roles[roles[i]] !== 1) continue;
       var c = node.el.uiElements[i];
-      if (descOf(c) === "Prompt" && visible(c)) return node.path.concat([i]);
+      if (match.test(c) && visible(c)) return node.path.concat([i]);
     }
     for (var j = roles.length - 1; j >= 0; j--) {
       if (j === node.skip || LEAF[roles[j]]) continue;
@@ -173,10 +200,10 @@ function dfs(root, rootPath, skipIdx, st) {
 }
 
 /** Nearest-first search: around the old path (deepest ancestor first), then outwards — each node at most once. */
-function search(win, old, st) {
-  if (!old.length) return dfs(win, [], -1, st);
+function search(win, old, st, match) {
+  if (!old.length) return dfs(win, [], -1, st, match);
   for (var k = old.length - 1; k >= 0; k--) {
-    var hit = dfs(chain(win, old.slice(0, k)), old.slice(0, k), k < old.length - 1 ? old[k] : -1, st);
+    var hit = dfs(chain(win, old.slice(0, k)), old.slice(0, k), k < old.length - 1 ? old[k] : -1, st, match);
     if (hit || st.exhausted) return hit;
   }
   return null;
@@ -188,30 +215,35 @@ function validPath(p) {
   return p;
 }
 
-/** The visible prompt box at a cached index path, or null. */
-function atPath(win, path) {
+/** The visible match at a cached index path, or null. */
+function atPath(win, path, match) {
+  var m = match || PROMPT_MATCH;
+  var ok = function (el) { return !!el && m.roles[roleOf(el)] === 1 && m.test(el) && visible(el); };
   var el = chain(win, path);
-  if (isPrompt(el) && visible(el)) return el;
-  try { el = stepwise(win, path); if (el && isPrompt(el) && visible(el)) return el; } catch (e) {}
+  if (ok(el)) return el;
+  try { el = stepwise(win, path); if (ok(el)) return el; } catch (e) {}
   return null;
 }
 
-/** The prompt box of the front window: the cached path when it still points at it, else a search (unless scan: false). */
-function locate(ctx) {
+/** The match in the front window: the cached path when it still points at it, else a search (unless scan: false). */
+function locateBy(ctx, match, cachedPath, missing) {
   // (not wrapped in try: a missing Accessibility permission must surface here, not look like "no window")
   if (!ctx.p.windows.length) return { error: "no-window" };
   var win = ctx.p.windows[0];
-  var old = validPath(ctx.req.path) || [];
+  var old = validPath(cachedPath) || [];
   if (old.length) {
-    var el = atPath(win, old);
+    var el = atPath(win, old, match);
     if (el) return { el: el, path: old, rescanned: false };
   }
-  if (ctx.req.scan === false) return { error: "prompt-not-found", rescanned: false };
+  if (ctx.req.scan === false) return { error: missing, rescanned: false };
   var st = { visited: 0, budget: ctx.req.budget || 12000, deadline: Date.now() + (ctx.req.scanSecs || 15) * 1000, exhausted: false };
-  var found = search(win, old, st);
-  if (!found) return { error: "prompt-not-found", rescanned: true, visited: st.visited };
+  var found = search(win, old, st, match);
+  if (!found) return { error: missing, rescanned: true, visited: st.visited };
   return { el: chain(win, found), path: found, rescanned: true, visited: st.visited };
 }
+
+/** The prompt box of the front window. */
+function locate(ctx) { return locateBy(ctx, PROMPT_MATCH, ctx.req.path, "prompt-not-found"); }
 
 /** Put keyboard focus in the located box itself (another focused "Prompt" — the side chat's — doesn't count). */
 function focusPrompt(ctx, el) {
@@ -387,6 +419,148 @@ function opModel(ctx) {
   return { ok: true, detail: "menu focus " + focusKey(f) };
 }
 
+// ── menus: the mode menu (⌘⇧M), the title bar's View options ──────────────────────────────────────────
+
+/** An element's name: its title, description or value, else the static texts inside it. */
+function nameOf(el) {
+  var t = attr(el, "AXTitle");
+  if (typeof t === "string" && t.trim()) return norm(t);
+  if (descOf(el).trim()) return norm(descOf(el));
+  if (valueOf(el).trim()) return norm(valueOf(el));
+  var parts = [];
+  var walk = function (e, depth) {
+    if (depth > 3 || parts.length > 8) return;
+    var kids;
+    try { kids = e.uiElements(); } catch (x) { return; }
+    for (var i = 0; i < kids.length; i++) {
+      if (roleOf(kids[i]) === "AXStaticText") { var v = valueOf(kids[i]) || descOf(kids[i]); if (v) parts.push(v); }
+      else walk(kids[i], depth + 1);
+    }
+  };
+  walk(el, 0);
+  return norm(parts.join(" "));
+}
+
+/** The open menu an element sits in: itself or its nearest AXMenu ancestor. */
+function menuAround(el) {
+  for (var i = 0; el && i < 12; i++) {
+    if (roleOf(el) === "AXMenu") return el;
+    el = attr(el, "AXParent");
+  }
+  return null;
+}
+
+/** A visible menu in the front window, breadth-first (popups hang near the top of the tree). */
+function findMenu(ctx, budget) {
+  if (!ctx.p.windows.length) return null;
+  var queue = [ctx.p.windows[0]], seen = 0;
+  while (queue.length && seen < budget) {
+    var el = queue.shift();
+    seen++;
+    var roles = childRoles(el);
+    for (var i = 0; i < roles.length; i++) {
+      if (roles[i] === "AXMenu") { var m = el.uiElements[i]; if (visible(m)) return m; }
+      else if (!LEAF[roles[i]]) queue.push(el.uiElements[i]);
+    }
+  }
+  return null;
+}
+
+/** A menu that closed: its element is gone (unreadable) or has no size. */
+function menuGone(menu) {
+  try { if (roleOf(menu) !== "AXMenu") return true; var s = menu.size(); return !s || s[0] === 0 || s[1] === 0; } catch (e) { return true; }
+}
+
+/** The rows of an open menu, in order (through groups; not into rows or submenus). */
+function menuItems(menu) {
+  var out = [];
+  var walk = function (el, depth) {
+    if (depth > 4 || out.length >= 30) return;
+    var roles = childRoles(el);
+    for (var i = 0; i < roles.length && out.length < 30; i++) {
+      var k = el.uiElements[i];
+      if (roles[i] === "AXMenuItem") {
+        var mark = attr(k, "AXMenuItemMarkChar"), v = attr(k, "AXValue");
+        out.push({ el: k, name: nameOf(k), enabled: attr(k, "AXEnabled") !== false, checked: (typeof mark === "string" && mark !== "") || v === 1 || v === true });
+      } else if (roles[i] !== "AXMenu" && !LEAF[roles[i]]) walk(k, depth + 1);
+    }
+  };
+  walk(menu, 0);
+  return out;
+}
+
+/** Press an element (AXPress, else a click), only while Claude is frontmost. */
+function pressEl(ctx, el) {
+  guard(ctx);
+  try { el.actions.byName("AXPress").perform(); ctx.pressed++; return true; } catch (e) {}
+  try { el.click(); ctx.pressed++; return true; } catch (e) {}
+  return false;
+}
+
+/** Close a menu without a change: press its button again, else re-pick the row that is already checked (re-picking
+ *  the current mode changes nothing). Never Esc. */
+function closeMenu(ctx, menu, button, items) {
+  if (button) pressEl(ctx, button);
+  else {
+    for (var i = 0; i < items.length; i++) if (items[i].checked) { pressEl(ctx, items[i].el); break; }
+  }
+  return waitFor(function () { return menuGone(menu); }, 0.8, 0.05);
+}
+
+/**
+ * Open a menu — with a shortcut ("key": ⌘⇧M opens the mode menu) or by pressing a button ("button": its label, found
+ * like the prompt box, at the cached "path" first) — and pick the row named "item". A row that isn't there (or is
+ * disabled) changes nothing: the menu is closed again (closeMenu) and the reply lists the rows it had. "dryRun" only
+ * reads the rows. When pressing the row doesn't close the menu, a shortcut's menu gets the row's quick-key digit — only
+ * while focus is still in the menu.
+ */
+function opMenu(ctx) {
+  var req = ctx.req;
+  if (!front(ctx)) return { ok: false, error: "not-frontmost" };
+  var beforeKey = focusKey(focused(ctx));
+  var out = { ok: false };
+  var button = null;
+  if (req.button) {
+    var label = String(req.button);
+    // A menu's trigger is an AXPopUpButton (aria-haspopup); a plain AXButton / AXMenuButton is taken too.
+    var loc = locateBy(ctx, { roles: { AXPopUpButton: 1, AXButton: 1, AXMenuButton: 1 }, test: function (el) { return descOf(el) === label || attr(el, "AXTitle") === label; } }, req.path, "button-not-found");
+    out.path = loc.path || null;
+    out.rescanned = !!loc.rescanned;
+    if (!loc.el) { out.error = loc.error; return out; }
+    button = loc.el;
+    if (!pressEl(ctx, button)) { out.error = "menu-not-open"; out.detail = "the button took no press"; return out; }
+  } else if (req.key) press(ctx, req.key);
+  else return { ok: false, error: "failed", detail: "no menu to open" };
+
+  var menu = null;
+  waitFor(function () { menu = menuAround(focused(ctx)); return !!menu; }, 0.8, 0.04);
+  if (!menu) menu = findMenu(ctx, 3000);
+  if (!menu) { out.error = "menu-not-open"; out.detail = "focus " + (focusKey(focused(ctx)) || "none") + " (was " + (beforeKey || "none") + ")"; return out; }
+  var items = menuItems(menu);
+  out.items = items.map(function (it) { return it.name + (it.checked ? " ✓" : "") + (it.enabled ? "" : " (off)"); });
+  var at = req.dryRun ? -1 : itemIndex(items.map(function (it) { return it.name; }), req.item);
+  if (at < 0 || !items[at].enabled) {
+    out.closed = closeMenu(ctx, menu, button, items);
+    if (req.dryRun) out.ok = true;
+    else out.error = at < 0 ? "item-not-found" : "item-disabled";
+    return out;
+  }
+  out.picked = items[at].name;
+  pressEl(ctx, items[at].el);
+  if (waitFor(function () { return menuGone(menu); }, 0.8, 0.05)) { out.ok = true; return out; }
+  // The press didn't pick the row. A shortcut's menu numbers its enabled rows 1…9: type the row's digit — only while
+  // focus is still in this menu (else the digit would land in the prompt box).
+  var digit = 0;
+  for (var i = 0; i <= at; i++) if (items[i].enabled) digit++;
+  if (!button && digit >= 1 && digit <= 9 && menuAround(focused(ctx))) {
+    press(ctx, { key: String(digit) });
+    if (waitFor(function () { return menuGone(menu); }, 0.8, 0.05)) { out.ok = true; out.detail = "picked with " + digit; return out; }
+  }
+  out.closed = closeMenu(ctx, menu, button, items);
+  out.error = "item-stuck";
+  return out;
+}
+
 function opKeys(ctx) {
   if (!front(ctx)) return { ok: false, error: "not-frontmost" };
   var check = validPath(ctx.req.checkPath);
@@ -428,7 +602,7 @@ function opDictate(ctx) {
   return out;
 }
 
-var OPS = { locate: opLocate, prompt: opPrompt, effort: opEffort, model: opModel, keys: opKeys, dictate: opDictate };
+var OPS = { locate: opLocate, prompt: opPrompt, effort: opEffort, model: opModel, menu: opMenu, keys: opKeys, dictate: opDictate };
 
 function run(argv) {
   var t0 = Date.now();

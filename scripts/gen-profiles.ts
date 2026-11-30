@@ -79,6 +79,9 @@ const speed: Slot = { action: "speed", settings: {} };
 const usage: Slot = { action: "usage", settings: { view: "auto" } };
 const skill = (name: string): Slot => ({ action: "run-skill", settings: { skill: name } });
 const panel = (id: string): Slot => ({ action: "toggle-panel", settings: { panel: id } });
+const planMode: Slot = { action: "plan-mode", settings: {} };
+const bypass: Slot = { action: "bypass", settings: {} };
+const design: Slot = { action: "design", settings: {} };
 
 /**
  * The bundled layouts. Stream Deck (15 keys) mirrors the Codex plugin's profile:
@@ -132,10 +135,10 @@ export const LAYOUTS: DeviceLayout[] = [
         sendPrompt("Write tests for these changes"),
         sendPrompt("Explain what you changed and why"),
         steer("Keep the change small and focused"),
-        null,
-        null,
-        null,
-        null,
+        planMode,
+        panel("plan"),
+        design,
+        bypass,
         usage,
       ],
     ],

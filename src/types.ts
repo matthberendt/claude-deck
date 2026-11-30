@@ -19,6 +19,8 @@ export interface Chat {
   detail?: string;
   /** Last activity (ms epoch). */
   lastActivityAt: number;
+  /** Created (ms epoch; 0 / undefined when the file doesn't say). */
+  createdAt?: number;
   lastFocusedAt: number;
   /** Process is running (listed by `claude agents --json`). */
   live: boolean;
@@ -58,6 +60,8 @@ export interface Usage {
 
 export interface Snapshot {
   chats: Chat[];
+  /** Chat ids in the order of the Claude app's sidebar, top to bottom (chats in collapsed sections left out). */
+  sidebar?: string[];
   /** The chat keys act on: the one open in the Claude app (most recently focused), or the last one opened from the deck. */
   selected?: Chat;
   models: ModelInfo[];

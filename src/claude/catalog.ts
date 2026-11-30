@@ -90,6 +90,15 @@ export function modelName(id: string | undefined, models = loadModels()): string
 
 export const EFFORT_LABEL: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max", ultracode: "Ultra" };
 
+/** Permission modes (the session file's permissionMode) → the row names of the app's mode menu (⌘⇧M). */
+export const MODE_LABEL: Record<string, string> = {
+  default: "Manual",
+  acceptEdits: "Accept edits",
+  plan: "Plan",
+  auto: "Auto",
+  bypassPermissions: "Bypass permissions",
+};
+
 // ── Defaults shared by the keys, the Property Inspectors and ops.ts (one source of truth) ─────────────────
 
 /** Model slots a Model key cycles through when it has none configured: Fable 5.1, then Opus 5.5. */

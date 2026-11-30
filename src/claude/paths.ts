@@ -25,6 +25,9 @@ export const modelCatalogDir = (): string => path.join(claudeConfigDir(), "cache
 
 export const planUsageFile = (): string => path.join(appSupportDir(), "plan-usage-history.json");
 
+/** The app's settings file; lastKnownAccountUuid = the account it's signed in to. */
+export const appConfigFile = (): string => path.join(appSupportDir(), "config.json");
+
 export const skillsDir = (): string => path.join(claudeConfigDir(), "skills");
 
 export function compareVersions(a: string, b: string): number {

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Claude Code · Bypass Permissions</title>
+  <link rel="stylesheet" href="./pi.css" />
+  <script src="./vendor/sdpi-components.js"></script>
+</head>
+<body data-action="bypass">
+  <sdpi-item label="Leave Bypass for">
+    <sdpi-select setting="exitTo" default="previous">
+      <option value="previous">The previous mode</option>
+      <option value="default">Manual</option>
+      <option value="acceptEdits">Accept edits</option>
+      <option value="auto">Auto</option>
+      <option value="plan">Plan</option>
+    </sdpi-select>
+  </sdpi-item>
+  <p class="cc-hint">Where a press takes a chat that runs in Bypass permissions. The previous mode is the one the chat had before (Accept edits when the plugin didn't see it).</p>
+  <div class="cc-info">
+    <div class="cc-row"><span class="cc-k">Press</span><span class="cc-v">Switches the selected chat to Bypass permissions — Claude runs without permission prompts — or back, through Claude's mode menu (<kbd>⌘⇧M</kbd>). Claude offers it once “Allow bypass permissions mode” is on in its settings.</span></div>
+    <div class="cc-row"><span class="cc-k">Key</span><span class="cc-v">Coral shield while the chat runs in Bypass permissions.</span></div>
+  </div>
+  <div id="cc-status"></div>
+  <script src="./pi.js"></script>
+</body>
+</html>

@@ -342,6 +342,16 @@ describe("KeepAwake state", () => {
     assert.equal((await ka.refresh()).error, undefined, "cleared by the next good read");
   });
 
+  it("polls while any kind of key that shows it is visible (Keep Awake keys, this Mac's Memory key)", () => {
+    const ka = controller(new FakeKya({ on: false }));
+    ka.setWatching(true, "keep-awake");
+    ka.setWatching(true, "memory");
+    ka.setWatching(false, "keep-awake");
+    assert.equal(ka.watching, true, "the Memory key still shows it");
+    ka.setWatching(false, "memory");
+    assert.equal(ka.watching, false);
+  });
+
   it("only polls while watching", async () => {
     const kya = new FakeKya({ on: true });
     const ka = controller(kya);

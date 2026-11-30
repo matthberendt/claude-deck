@@ -733,3 +733,280 @@ describe("hub: optimistic values", () => {
     assert.equal(hubMod.hub.pendingFor(id), undefined);
   });
 });
+
+describe("plan mode, plan pane, Claude Design", () => {
+  const MODE_MENU = (item: string) => ({ bundle: "com.anthropic.claudefordesktop", op: "menu", item, key: { key: "m", mods: ["cmd", "shift"] } });
+
+  it("Plan Mode: a chat outside Plan goes into it through the mode menu (⌘⇧M ▸ Plan), shown at once", async () => {
+    oneChat({ permissionMode: "bypassPermissions" });
+    const r = await ops.togglePlanMode();
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.message, "Plan");
+    assert.deepEqual(jxaCalls(), [MODE_MENU("Plan")]);
+    assert.equal(hubMod.hub.snapshot.selected!.permissionMode, "plan");
+    assert.equal(hubMod.hub.snapshot.selected!.pending, true);
+  });
+
+  it("a second press goes back to the mode the chat had before (remembered from the press)", async () => {
+    const id = oneChat({ permissionMode: "bypassPermissions" });
+    await ops.togglePlanMode();
+    await sleep(3);
+    writeChat(id, { permissionMode: "plan" }); // the app switched
+    hubMod.hub.refresh(true);
+    assert.equal(hubMod.hub.snapshot.selected!.pending, undefined);
+    const r = await ops.togglePlanMode();
+    assert.equal(r.message, "Bypass permissions");
+    assert.deepEqual(jxaCalls().map((c) => c.item), ["Plan", "Bypass permissions"]);
+  });
+
+  it("a chat seen going into Plan some other way goes back to its mode; unknown → Accept edits; a fixed mode wins", async () => {
+    const id = oneChat({ permissionMode: "auto" });
+    await sleep(3);
+    writeChat(id, { permissionMode: "plan" }); // typed /plan in the app
+    hubMod.hub.refresh(true);
+    assert.equal(hubMod.hub.modeBefore(id, "plan"), "auto");
+    assert.equal((await ops.togglePlanMode("previous")).message, "Auto");
+    hubMod.hub.forget();
+    ops.cancelConfirmations();
+    hubMod.hub.refresh(true);
+    assert.equal((await ops.togglePlanMode("previous")).message, "Accept edits", "never saw the mode before Plan");
+    hubMod.hub.forget();
+    hubMod.hub.refresh(true);
+    assert.equal((await ops.togglePlanMode("default")).message, "Manual");
+    assert.deepEqual(jxaCalls().map((c) => c.item), ["Auto", "Accept edits", "Manual"]);
+  });
+
+  it("leaving Plan for a mode the menu doesn't have changes nothing and says what it offered", async () => {
+    oneChat({ permissionMode: "plan" });
+    reply = (req) => (req.op === "menu" ? { ok: false, error: "item-not-found", items: ["Manual About", "Plan About ✓"], closed: true } : { ok: true });
+    const r = await ops.togglePlanMode("auto");
+    assert.equal(r.ok, false);
+    assert.equal(r.message, "Claude's mode menu doesn't offer Auto for this chat, so nothing was changed. (Menu: Manual About, Plan About ✓)");
+    assert.equal(hubMod.hub.snapshot.selected!.permissionMode, "plan", "the optimistic value is dropped");
+    assert.deepEqual(jxaCalls().map((c) => c.op), ["menu"], "no /plan on the way out");
+  });
+
+  it("into Plan when the mode menu can't be worked: the app's own /plan (typed, Return) does it", async () => {
+    oneChat({ permissionMode: "default" });
+    reply = (req) => (req.op === "menu" ? { ok: false, error: "menu-not-open", detail: "focus AXGroup| (was AXTextArea|Prompt)" } : { ok: true, cleared: true });
+    const r = await ops.togglePlanMode();
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.message, "Plan (typed /plan; mode menu: menu-not-open, focus AXGroup| (was AXTextArea|Prompt))");
+    const reqs = jxaCalls();
+    assert.deepEqual(reqs.map((c) => c.op), ["menu", "menu", "prompt"], "the menu once more with the chat opened, then /plan");
+    assert.deepEqual([reqs[2]!.text, reqs[2]!.submit, reqs[2]!.requireEmpty], ["/plan", true, true]);
+    assert.equal(hubMod.hub.snapshot.selected!.permissionMode, "plan");
+  });
+
+  it("…but never over a draft: both reasons are given and nothing changes", async () => {
+    oneChat({ permissionMode: "default" });
+    reply = (req) => (req.op === "menu" ? { ok: false, error: "item-not-found", items: ["Manual"], closed: true } : { ok: false, error: "draft-not-empty", draft: "half a thought" });
+    const r = await ops.togglePlanMode();
+    assert.equal(r.ok, false);
+    assert.equal(r.message, "Claude's mode menu doesn't offer Plan for this chat, so nothing was changed. (Menu: Manual) /plan wasn't typed either: The prompt box already has text — send or clear it first.");
+    assert.equal(hubMod.hub.snapshot.selected!.permissionMode, "default");
+  });
+
+  it("calls onLate when the file never confirms the mode", async () => {
+    oneChat({ permissionMode: "acceptEdits" });
+    ops.timing.confirmMs = 60;
+    ops.timing.pollMs = 10;
+    const late = await new Promise<{ ok: boolean; message: string }>((resolve) => {
+      void ops.togglePlanMode("previous", resolve);
+    });
+    assert.equal(late.ok, false);
+    assert.equal(late.message, "Picked Plan in Claude's mode menu, but the chat didn't switch.");
+    assert.equal(hubMod.hub.snapshot.selected!.permissionMode, "acceptEdits");
+  });
+
+  it("no chat: nothing is sent", async () => {
+    setSelected(undefined);
+    const r = await ops.togglePlanMode();
+    assert.equal(r.ok, false);
+    assert.deepEqual(calls, []);
+  });
+
+  it("Bypass Permissions: into it through the mode menu, then back to the mode the chat had (never via /plan)", async () => {
+    const id = oneChat({ permissionMode: "auto" });
+    const r = await ops.toggleBypass();
+    assert.deepEqual([r.ok, r.message], [true, "Bypass permissions"]);
+    assert.deepEqual(jxaCalls(), [MODE_MENU("Bypass permissions")]);
+    assert.equal(hubMod.hub.snapshot.selected!.permissionMode, "bypassPermissions");
+    await sleep(3);
+    writeChat(id, { permissionMode: "bypassPermissions" });
+    hubMod.hub.refresh(true);
+    assert.equal((await ops.toggleBypass()).message, "Auto");
+    reply = (req) => (req.op === "menu" ? { ok: false, error: "item-not-found", items: ["Manual", "Accept edits", "Plan"], closed: true } : { ok: true });
+    hubMod.hub.forget();
+    ops.cancelConfirmations();
+    writeChat(id, { permissionMode: "default" });
+    hubMod.hub.refresh(true);
+    const off = await ops.toggleBypass();
+    assert.equal(off.ok, false);
+    assert.equal(off.message, "Claude's mode menu doesn't offer Bypass permissions for this chat, so nothing was changed. (Menu: Manual, Accept edits, Plan)");
+    assert.ok(!jxaCalls().some((c) => c.op === "prompt"), "no /plan for Bypass");
+  });
+
+  it("a chat in Bypass the plugin never saw switch goes to Accept edits; a fixed mode wins", async () => {
+    oneChat({ permissionMode: "bypassPermissions" });
+    assert.equal((await ops.toggleBypass("previous")).message, "Accept edits");
+    hubMod.hub.forget();
+    ops.cancelConfirmations();
+    hubMod.hub.refresh(true);
+    assert.equal((await ops.toggleBypass("plan")).message, "Plan");
+  });
+
+  it("Toggle Panel ▸ Plan picks Plan in the title bar's View options menu and caches the button's place", async () => {
+    oneChat();
+    reply = (req) => (req.op === "menu" ? { ok: true, path: [0, 3, 1], picked: "Plan" } : { ok: true });
+    const r = await ops.togglePanel("plan");
+    assert.equal(r.ok, true, r.message);
+    await ops.togglePanel("plan");
+    assert.deepEqual(jxaCalls(), [
+      { bundle: "com.anthropic.claudefordesktop", op: "menu", item: "Plan", button: "View options", path: null },
+      { bundle: "com.anthropic.claudefordesktop", op: "menu", item: "Plan", button: "View options", path: [0, 3, 1] },
+    ]);
+    assert.deepEqual(opens(), [], "the chat already shown isn't re-opened");
+  });
+
+  it("Toggle Panel ▸ Plan without a working View options menu: /plan shows the plan, but only in Plan mode", async () => {
+    oneChat({ permissionMode: "plan" });
+    reply = (req) => (req.op === "menu" ? { ok: false, error: "button-not-found" } : { ok: true, cleared: true });
+    const r = await ops.togglePanel("plan");
+    assert.equal(r.ok, true, r.message);
+    assert.equal(jxaCalls().at(-1)!.text, "/plan");
+    calls = [];
+    oneChat({ permissionMode: "acceptEdits" });
+    const r2 = await ops.togglePanel("plan");
+    assert.equal(r2.ok, false);
+    assert.ok(!jxaCalls().some((c) => c.op === "prompt"), "outside Plan mode /plan would switch the mode: not typed");
+  });
+
+  it("Toggle Panel ▸ Plan on a chat without a plan says so", async () => {
+    oneChat();
+    reply = (req) => (req.op === "menu" ? { ok: false, error: "item-not-found", items: ["Artifacts", "Files ⇧⌘F"], closed: true } : { ok: true });
+    const r = await ops.togglePanel("plan");
+    assert.equal(r.ok, false);
+    assert.match(r.message, /^“local_a” has no plan yet — Claude writes one in Plan mode\./);
+  });
+
+  it("Claude Design opens claude.ai/design in the browser; only web addresses are opened", async () => {
+    const r = await ops.openWebPage("https://claude.ai/design", "Claude Design");
+    assert.deepEqual([r.ok, r.message], [true, "Opened Claude Design"]);
+    assert.equal((await ops.openWebPage("claude.ai/design/p/123")).ok, true);
+    for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "claude://code/new", "", "   "]) assert.equal((await ops.openWebPage(bad)).ok, false, bad);
+    assert.deepEqual(opens(), ["https://claude.ai/design", "https://claude.ai/design/p/123"]);
+    assert.deepEqual(jxaCalls(), [], "never touches the Claude app");
+  });
+});
+
+describe("archive key", () => {
+  it("sends the app's ⌘⌥A to the chat shown, and confirms it from the chat's file", async () => {
+    oneChat({ isArchived: false });
+    ops.archiveTiming.pollMs = 20;
+    reply = (req) => {
+      if (req.op === "keys") writeChat("local_a", { isArchived: true }); // the app archives it
+      return { ok: true };
+    };
+    const r = await ops.archiveChat();
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.message, "Archived “local_a”");
+    const [req] = jxaCalls();
+    assert.deepEqual(req!.keys, [{ key: "a", mods: ["cmd", "alt"] }]);
+    assert.ok(req!.checkPath === undefined || Array.isArray(req!.checkPath), "only into a Code chat");
+    assert.equal(hubMod.hub.snapshot.chats.some((c) => c.id === "local_a"), false, "gone from the list at once");
+  });
+
+  it("says so when the app didn't archive it (it may have asked first)", async () => {
+    oneChat();
+    ops.archiveTiming.pollMs = 20;
+    ops.archiveTiming.confirmMs = 100;
+    const r = await ops.archiveChat();
+    assert.equal(r.ok, false);
+    assert.match(r.message, /didn't archive “local_a”/);
+    ops.archiveTiming.confirmMs = 3000;
+  });
+
+  it("refuses a working chat and needs a chat at all", async () => {
+    setSelected(chat({ status: "working", title: "Busy" }));
+    const r = await ops.archiveChat();
+    assert.equal(r.ok, false);
+    assert.match(r.message, /still working/);
+    setSelected(undefined);
+    assert.match((await ops.archiveChat()).message, /No Claude Code chat found/);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe("start agent key", () => {
+  const PROMPT = "Release run (started from Stream Deck).\n1. Merge all open pull requests.";
+
+  it("opens a new chat with the instructions pre-filled, then presses Return only once its box holds them", async () => {
+    control.agentTiming.firstMs = 5;
+    control.agentTiming.everyMs = 5;
+    let promptCalls = 0;
+    reply = (req) => {
+      if (req.op !== "prompt") return { ok: true };
+      promptCalls++;
+      return promptCalls < 3 ? { ok: false, error: "draft-mismatch" } : { ok: true, cleared: true }; // the page needs a moment
+    };
+    const r = await ops.startAgent({ name: "Release", prompt: PROMPT, folder: "/Users/admin/Documents/Highlighted" });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.message, "Started “Release”");
+    const link = new URL(opens()[0]!);
+    assert.equal(link.href.startsWith("claude://code/new?"), true);
+    assert.equal(link.searchParams.get("q"), PROMPT);
+    assert.equal(link.searchParams.get("folder"), "/Users/admin/Documents/Highlighted");
+    const reqs = jxaCalls().filter((c) => c.op === "prompt");
+    assert.equal(reqs.length, 3);
+    for (const q of reqs) {
+      assert.equal(q.expect, PROMPT, "Return only into the box that holds the instructions");
+      assert.equal(q.text, undefined, "nothing pasted: the app pre-filled it");
+      assert.equal(q.submit, true);
+    }
+  });
+
+  it("gives up without sending when the new chat never shows the instructions", async () => {
+    control.agentTiming.firstMs = 1;
+    control.agentTiming.everyMs = 1;
+    reply = (req) => (req.op === "prompt" ? { ok: false, error: "draft-mismatch" } : { ok: true });
+    const r = await ops.startAgent({ name: "Release", prompt: PROMPT });
+    assert.equal(r.ok, false);
+    assert.match(r.message, /nothing was sent/);
+    assert.equal(jxaCalls().filter((c) => c.op === "prompt").length, control.agentTiming.tries);
+  });
+
+  it("stops at once on a real failure, and needs instructions", async () => {
+    control.agentTiming.firstMs = 1;
+    reply = (req) => (req.op === "prompt" ? { ok: false, error: "not-frontmost" } : { ok: true });
+    assert.equal((await ops.startAgent({ name: "Release", prompt: PROMPT })).ok, false);
+    assert.equal(jxaCalls().filter((c) => c.op === "prompt").length, 1);
+    calls = [];
+    const empty = await ops.startAgent({ name: "Release", prompt: "  " });
+    assert.match(empty.message, /no instructions yet/);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe("paste key text", () => {
+  it("pastes into the open chat's prompt box without sending, a draft there or not", async () => {
+    oneChat();
+    const r = await ops.pasteIntoChat("Release", "Release run. Work in /Users/admin/Documents/Highlighted");
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.message, "Pasted “Release” into “local_a”");
+    const [req] = jxaCalls();
+    assert.equal(req!.op, "prompt");
+    assert.equal(req!.text, "Release run. Work in /Users/admin/Documents/Highlighted");
+    assert.equal(req!.submit, false, "never sent");
+    assert.equal(req!.requireEmpty, false);
+    assert.deepEqual(opens(), [], "no new chat");
+  });
+
+  it("needs text and a chat", async () => {
+    oneChat();
+    assert.match((await ops.pasteIntoChat("Release", " ")).message, /no text yet/);
+    setSelected(undefined);
+    assert.match((await ops.pasteIntoChat("Release", "x")).message, /No Claude Code chat found/);
+    assert.equal(calls.length, 0);
+  });
+});

@@ -19,6 +19,9 @@ and drives the app through its own keyboard shortcuts.
 | Key | What it shows | Press |
 | --- | --- | --- |
 | **Activity** | A chat tile: working / waiting for input / ready / idle, its time or `+added −deleted` lines, and its title. The chat open in Claude gets a white border | Opens that chat in Claude |
+| **Switch Chat** | ↑ or ↓ on the chat a press goes to (an Activity tile); dim at the top / bottom of the list | Opens the chat above (↑) or below (↓) in the Claude sidebar's order (Pinned, your groups, the rest; collapsed sections skipped); quick presses step one chat each |
+| **Archive** | Archive box; dim without a chat or while it's working | Archives the selected chat (the app's own ⌘⌥A); it stays in the app's archived chats |
+| **Start Agent** | Rocket + its name ("Release"); "Press again" in coral once armed | Two presses: starts a new chat in its folder that goes straight to work on its instructions |
 | **New Chat** | Compose icon | Starts a new Code chat (optional folder and prefilled prompt) |
 | **Dictate** | Microphone | Opens the selected chat and starts macOS Dictation |
 | **Send Prompt** | Your prompt text | Pastes the prompt into the selected chat and sends it. Leave it empty to send whatever you typed in the box |
@@ -28,9 +31,13 @@ and drives the app through its own keyboard shortcuts.
 | **Model** | Model name + one dot per slot | Next model in the key's slots (default **Fable 5.1 → Opus 5.5**), or one fixed model |
 | **Effort** | Level + slider | Next level: Low → Medium → High → Extra → Max → **Ultra** (Ultracode), or one fixed level |
 | **Speed** | Lightning bolt (filled when Fast is on) | Toggles Fast mode |
-| **Usage** | Weekly / 5-hour plan usage (live, every minute) or the chat's context window, with a bar | Cycles the view |
-| **Toggle Panel** | The panel's icon | Shows / hides Review (diff), Terminal, Browser, Files or Side chat |
+| **Plan Mode** | Clipboard (filled while the chat is in Plan mode) | Puts the selected chat into Plan mode, or back to the mode it had before |
+| **Bypass Permissions** | Shield with a slash (filled while the chat runs in Bypass permissions) | Switches the selected chat to Bypass permissions (no permission prompts), or back to the mode it had before |
+| **Usage** | Weekly / 5-hour plan usage (live, every minute) or the chat's context window, with a bar; ⚠ when Claude Code needs a sign-in | Cycles the view |
+| **Toggle Panel** | The panel's icon | Shows / hides Review (diff), Terminal, Browser, Files, Side chat or Plan |
 | **Keep Awake** | Coffee mug (steaming while on, time left when timed) | Turns [KeepingYouAwake](https://keepingyouawake.app) on / off — optional, needs that app |
+| **Claude Design** | Pen nib | Opens [Claude Design](https://claude.ai/design) in your browser |
+| **Memory** | RAM in use (% and `used / total GB`, swap), bar green / yellow / red with memory pressure — this Mac, or another Mac on your network; a coral cup while that Mac is kept awake | This Mac: Activity Monitor. Another Mac: keep it awake, lid closed too (`pmset disablesleep`, via a small root service set up there once), or let it sleep again |
 
 ![Activity keys: working, needs you, done, idle](docs/images/activity.png)
 
@@ -116,8 +123,21 @@ Select a key in Stream Deck to open its settings:
 * **Model** — Slot 1 … Slot 4 to cycle through, or one fixed model.
 * **Effort** — the levels to cycle through, or one fixed level.
 * **Usage** — Auto, Weekly, 5-hour or Context; shows the live-usage status.
-* **Toggle Panel** — Review, Terminal, Browser, Files or Side chat.
+* **Plan Mode** — which mode a press leaves Plan for: the previous one (default), Manual, Accept edits, Auto or Bypass
+  permissions.
+* **Bypass Permissions** — which mode a press leaves Bypass permissions for: the previous one (default), Manual,
+  Accept edits, Auto or Plan.
+* **Toggle Panel** — Review, Terminal, Browser, Files, Side chat or Plan.
 * **Keep Awake** — toggle / always on / always off, and for how long (indefinitely, 5 min … 5 h).
+* **Claude Design** — the page to open (default claude.ai/design).
+* **Switch Chat** — up or down. The order is the sidebar's, read from the app's own settings; while you step it holds
+  (opening a chat can move it to the top of its section), until 30 s after the last press.
+* **Memory** — which Mac: empty for this one, or another Mac's network name (`MacBook-Pro-M4.local`). Nothing logs in
+  to the other Mac: it shares its memory figures once you run the setup command the Property Inspector shows (copy
+  button) in Terminal there. That adds a LaunchAgent, `~/Library/LaunchAgents/com.local.claudecode.memshare.plist`:
+  launchd listens on port 47474 and answers each connection with `sysctl` + `vm_stat` output — read-only, no server
+  process, nothing else installed. The key reads it every 30 s (this Mac: every 3 s). Stop sharing with
+  `launchctl bootout gui/$(id -u)/com.local.claudecode.memshare` (and delete the plist). Label: empty = the chip name ("M4").
 
 ## How it works
 
@@ -125,14 +145,17 @@ Select a key in Stream Deck to open its settings:
   `~/Library/Application Support/Claude/claude-code-sessions`, `claude agents --json --all` from the bundled CLI for
   live status, Claude Code's model catalog and transcripts (for context usage).
 * **Acting** uses the app's own shortcuts — `claude://code/continue?session=…` to open a chat, ⌘⇧I for the model
-  menu, ⌘⇧E for the effort slider, ⌘⌥F for Fast, the panel shortcuts — and only after checking Claude is frontmost.
+  menu, ⌘⇧E for the effort slider, ⌘⇧M for the mode menu, ⌘⌥F for Fast, the panel shortcuts, the title bar's View
+  options menu for the Plan pane — and only after checking Claude is frontmost.
   Prompts are pasted into the prompt box and Return is pressed only after the text was read back from it; your
   clipboard is restored afterwards. Esc is only ever sent by the Stop key.
 * **Model / effort changes are confirmed** by re-reading the chat's session file; if that doesn't happen within a
   few seconds the key shows ⚠.
 * **Live usage** keeps one Claude Code process (the app's bundled CLI) running while a Usage view is visible and asks
   it for `/usage` numbers once a minute — never a prompt. It runs in a private empty folder with its cross-session
-  inbox switched off, and is stopped two minutes after the last Usage view disappears.
+  inbox switched off, and is stopped two minutes after the last Usage view disappears. It runs on Claude Code's own
+  sign-in, so it first checks that this is the account the Claude app uses (otherwise it would read another account's
+  numbers — or none, once that plan ended) and says so when it isn't.
 * The plugin itself contacts no server and never sees a password or token.
 
 The full spec — every key's look and behaviour, timings and failure messages — is in [DESIGN.md](DESIGN.md).
@@ -148,7 +171,10 @@ Plugin data lives in `~/.config/claude-code-deck/` (a UI cache and the live-usag
 | A press shows ⚠ | Open the key's settings: the status line says why (e.g. Claude not running, no chat selected, the model didn't change) |
 | Activity keys are empty | Open the Code tab in the Claude app and start or open a chat |
 | Usage says “as of …” instead of “resets …” | Live usage isn't running — check the Usage key's settings; sign in once if asked |
+| Usage shows ⚠ (or only Context) after you switched accounts in the Claude app | Claude Code is still signed in to the old account: run the command the Usage key's settings show (`'…/claude' auth login`) in Terminal and sign in with the app's account |
+| Plan on Toggle Panel says “no plan yet” | The chat has no plan: Claude writes one in Plan mode (the app lists Plan under ⋮ View options only then) |
 | Keep Awake is dimmed | Install KeepingYouAwake in `/Applications` |
+| Memory says "Not shared yet" | Run the setup command from the key's Property Inspector once in Terminal on that Mac, then press the key |
 | Changes to the source don't show | `npm run build`, then `npx streamdeck restart com.local.claudecode` (or `npm run watch`) |
 
 ## Uninstall
@@ -177,7 +203,7 @@ src/
   actions/           one file per key / dial
   claude/            app + CLI integration: session files, Accessibility (JXA), usage, live usage
   render/            SVG rendering for keys, dials and the Neo infobar
-  system/            Keep Awake (KeepingYouAwake)
+  system/            Keep Awake (KeepingYouAwake), Memory (vm_stat / sysctl here, or from another Mac's sharer)
 scripts/             icon / profile / manifest / screenshot generators, Property Inspector checks
 docs/images/         README and social images (1600 × 900 @2x)
 com.local.claudecode.sdPlugin/   the plugin bundle (manifest, UI, images, layouts, profiles)

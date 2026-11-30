@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Claude Code · Plan Mode</title>
+  <link rel="stylesheet" href="./pi.css" />
+  <script src="./vendor/sdpi-components.js"></script>
+</head>
+<body data-action="plan-mode">
+  <sdpi-item label="Leave Plan for">
+    <sdpi-select setting="exitTo" default="previous">
+      <option value="previous">The previous mode</option>
+      <option value="default">Manual</option>
+      <option value="acceptEdits">Accept edits</option>
+      <option value="auto">Auto</option>
+      <option value="bypassPermissions">Bypass permissions</option>
+    </sdpi-select>
+  </sdpi-item>
+  <p class="cc-hint">Where a press takes a chat that is in Plan mode. The previous mode is the one the chat had before Plan (Accept edits when the plugin didn't see it).</p>
+  <div class="cc-info">
+    <div class="cc-row"><span class="cc-k">Press</span><span class="cc-v">Puts the selected chat into Plan mode — Claude explores and proposes a plan without changing your code — or takes it out again, through Claude's mode menu (<kbd>⌘⇧M</kbd>).</span></div>
+    <div class="cc-row"><span class="cc-k">Key</span><span class="cc-v">Coral clipboard while the chat is in Plan mode.</span></div>
+  </div>
+  <div id="cc-status"></div>
+  <script src="./pi.js"></script>
+</body>
+</html>

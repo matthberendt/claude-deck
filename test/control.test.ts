@@ -36,6 +36,10 @@ interface AXNode {
   desc?: string;
   title?: string;
   value?: unknown;
+  /** AXEnabled false (a disabled menu row). */
+  enabled?: boolean;
+  /** AXMenuItemMarkChar (a checked menu row: "✓"). */
+  mark?: string;
   max?: number;
   size?: [number, number];
   pos?: [number, number];
@@ -81,6 +85,21 @@ class Sim {
   afterKey?: (name: string) => void;
   /** Setting AXFocused moves focus. */
   focusWorks = true;
+  /** The mode menu (⌘⇧M, which only opens it): its rows (label + description, like the app's), which one is checked,
+   *  and what was picked (by AXPress or digit). */
+  modeRows: Array<{ label: string; enabled?: boolean }> = [{ label: "Auto" }, { label: "Manual" }, { label: "Accept edits" }, { label: "Plan" }, { label: "Bypass permissions" }];
+  mode = "Bypass permissions";
+  modeOpens = true;
+  modeMenu: AXNode | null = null;
+  modePicked: string[] = [];
+  /** The title bar's View options button; its menu (opened by AXPress, which doesn't move focus) and its rows. */
+  viewButton: AXNode = node("AXPopUpButton", [], { desc: "View options" });
+  viewMenu: AXNode | null = null;
+  viewRows = ["Artifacts", "Files ⇧⌘F", "Plan"];
+  planPane = false;
+  /** AXPress on a menu row picks it (false: nothing happens, like a row that ignores it). */
+  axPressWorks = true;
+  axPresses: string[] = [];
   /** The app takes ⌘V / opens the slider this much later (simulated ms). */
   pasteDelayMs = 0;
   sliderDelayMs = 0;
@@ -108,6 +127,7 @@ class Sim {
         node("AXScrollArea", [text("transcript line 1"), text("transcript line 2")]),
         node("AXGroup", [node("AXTextArea", [], { desc: "Prompt", size: [0, 0] }), this.prompt]),
       ]),
+      node("AXGroup", [node("AXButton", [text("Changes")], { desc: "Changes" }), this.viewButton]),
     ]);
     this.focused = this.window.children[0]!; // after activation the focus is NOT the prompt box
     this.menuBar = node("AXMenuBar", [
@@ -127,6 +147,60 @@ class Sim {
       return undefined;
     };
     return walk(this.window, [])!;
+  }
+
+  /** The element above n in the window, or null. */
+  parentOf(n: AXNode): AXNode | null {
+    const walk = (p: AXNode): AXNode | null => {
+      for (const c of p.children) {
+        if (c === n) return p;
+        const r = walk(c);
+        if (r) return r;
+      }
+      return null;
+    };
+    return walk(this.window);
+  }
+
+  /** A popup menu: shown in the window while open; closing it takes it out and leaves it with no size. */
+  private openPopup(rows: AXNode[]): AXNode {
+    const menu = node("AXMenu", [node("AXGroup", rows)]);
+    this.window.children.push(menu);
+    return menu;
+  }
+  private closePopup(menu: AXNode | null): void {
+    if (!menu) return;
+    this.window.children = this.window.children.filter((c) => c !== menu);
+    menu.size = [0, 0];
+  }
+
+  private pickMode(label: string): void {
+    this.modePicked.push(label);
+    this.mode = label;
+    this.closePopup(this.modeMenu);
+    this.modeMenu = null;
+    this.focused = this.prompt;
+  }
+
+  /** AXPress: the View options button toggles its menu; a menu row is picked (and its menu closes). */
+  axPress(n: AXNode): void {
+    this.axPresses.push(n.desc ?? n.title ?? String((n.children[0]?.value as string | undefined) ?? n.role));
+    if (!this.frontmost) this.typedElsewhere++;
+    if (n === this.viewButton) {
+      if (this.viewMenu) {
+        this.closePopup(this.viewMenu);
+        this.viewMenu = null;
+      } else this.viewMenu = this.openPopup(this.viewRows.map((r) => node("AXMenuItem", [], { title: r, ...(r === "Plan" && this.planPane ? { mark: "✓" } : {}) })));
+      return;
+    }
+    if (!this.axPressWorks) return;
+    const label = String(n.children[0]?.value ?? n.title ?? "");
+    if (this.modeMenu && this.parentOf(n)?.role === "AXGroup" && this.parentOf(this.parentOf(n)!) === this.modeMenu) this.pickMode(label);
+    else if (this.viewMenu && this.parentOf(this.parentOf(n)!) === this.viewMenu) {
+      if (n.title === "Plan") this.planPane = !this.planPane;
+      this.closePopup(this.viewMenu);
+      this.viewMenu = null;
+    }
   }
 
   /** Text on the clipboard (its first item's plain text), or null. Setting it replaces the clipboard. */
@@ -156,6 +230,18 @@ class Sim {
         this.menuOpen = true;
         this.focused = this.modelMenu;
       }
+    } else if (name === "cmd+shift+m") {
+      if (!this.modeMenu && this.modeOpens) {
+        const rows = this.modeRows.map((r) =>
+          node("AXMenuItem", [text(r.label), text(`About ${r.label}`)], { ...(r.enabled === false ? { enabled: false } : {}), ...(r.label === this.mode ? { mark: "✓" } : {}) }),
+        );
+        this.modeMenu = this.openPopup(rows);
+        this.focused = rows[0]!; // the menu takes focus (its first row)
+      }
+    } else if (k.key && /^[1-9]$/.test(k.key) && !k.using.length && this.modeMenu && f && this.modeMenu.children[0]!.children.includes(f)) {
+      const enabled = this.modeRows.filter((r) => r.enabled !== false);
+      const row = enabled[Number(k.key) - 1];
+      if (row) this.pickMode(row.label);
     } else if (k.key && /^[1-9]$/.test(k.key) && !k.using.length && f === this.modelMenu) {
       this.picked.push(k.key);
       this.menuOpen = false;
@@ -204,6 +290,7 @@ function elem(sim: Sim, resolve: () => AXNode | undefined): Record<string, unkno
     click: () => {
       sim.log.push(`click:${need().title}`);
     },
+    actions: { byName: (a: string) => ({ perform: () => (a === "AXPress" ? sim.axPress(need()) : undefined) }) },
     attributes: { byName: (name: string) => attrSpec(sim, need, name) },
   };
   for (const k of ["uiElements", "menuBarItems", "menus", "menuItems"]) e[k] = collection(sim, kids);
@@ -233,6 +320,13 @@ function attrSpec(sim: Sim, need: () => AXNode, name: string): unknown {
     get: () => () => {
       const n = need();
       if (name === "AXDescription") return n.desc ?? "";
+      if (name === "AXTitle") return n.title;
+      if (name === "AXEnabled") return n.enabled !== false;
+      if (name === "AXMenuItemMarkChar") return n.mark ?? "";
+      if (name === "AXParent") {
+        const p = sim.parentOf(n);
+        return p ? elem(sim, () => p) : null;
+      }
       if (name === "AXValue") return n.value;
       if (name === "AXMaxValue") return n.max;
       if (name === "AXFocused") return sim.focused === n;
@@ -371,6 +465,31 @@ describe("JXA pure helpers", () => {
     assert.deepEqual({ ...plan("", "   ", { submit: true }) }, { error: "prompt-empty" });
   });
 
+  it("planPrompt: expect = act only on a box that already holds that text (a new agent chat's pre-filled prompt)", () => {
+    const plan = jxaFn<(d: string, t: string | undefined, o: object) => Record<string, unknown>>("planPrompt");
+    const prompt = "Release run (started from Stream Deck).\n1. Merge all open pull requests.";
+    assert.deepEqual({ ...plan(prompt, undefined, { submit: true, expect: prompt }) }, { paste: false, submit: true });
+    assert.deepEqual({ ...plan("Release run (started from Stream Deck). 1. Merge all", undefined, { submit: true, expect: prompt }) }, { paste: false, submit: true }, "line breaks may render differently");
+    assert.deepEqual({ ...plan("", undefined, { submit: true, expect: prompt }) }, { error: "draft-mismatch" }, "the old chat's empty box");
+    assert.deepEqual({ ...plan("my own draft", undefined, { submit: true, expect: prompt }) }, { error: "draft-mismatch" }, "the old chat's draft");
+  });
+
+  it("itemIndex: the row named label, alone or before its description; a leading digit ignored", () => {
+    const at = jxaFn<(names: string[], label: string) => number>("itemIndex");
+    const rows = ["Manual Claude asks before edits", "Accept edits Automatically accept all file edits", "Plan Create a plan before making changes", "Bypass permissions"];
+    assert.equal(at(rows, "Plan"), 2);
+    assert.equal(at(rows, "plan"), 2);
+    assert.equal(at(rows, "Manual"), 0);
+    assert.equal(at(rows, "Bypass permissions"), 3);
+    assert.equal(at(["3 Plan"], "Plan"), 0);
+    assert.equal(at(["Planning", "Plan usage limits"], "Plan"), 1, "a longer word isn't the row");
+    assert.equal(at(["Plan usage limits", "Plan"], "Plan"), 1, "an exact name wins over a longer one");
+    assert.equal(at(["Manually approve"], "Manual"), -1);
+    assert.equal(at(["Automatically approve"], "Auto"), -1);
+    assert.equal(at(rows, ""), -1);
+    assert.equal(at([], "Plan"), -1);
+  });
+
   it("arrowPlan: 5 → 4 is one Left, 0 → 5 five Rights", () => {
     const arrows = jxaFn<(a: number, b: number) => { code: number; count: number }>("arrowPlan");
     assert.deepEqual({ ...arrows(5, 4) }, { code: 123, count: 1 });
@@ -414,7 +533,7 @@ describe("JXA program: prompt box", () => {
 
   it("reports prompt-not-found when the window has no prompt box", () => {
     const sim = new Sim();
-    sim.window.children.pop();
+    sim.window.children.splice(1, 1); // the group holding the transcript and the prompt box
     const r = jxa(sim, { op: "locate", path: [1, 1, 1] });
     assert.equal(r.ok, false);
     assert.equal(r.error, "prompt-not-found");
@@ -713,6 +832,109 @@ describe("JXA program: effort slider", () => {
       jxa(sim, { path: sim.promptPath, ...req });
       assert.ok(!sim.log.includes("code:53"), `${req.op}: ${sim.log.join(", ")}`);
     }
+  });
+});
+
+describe("JXA program: menus (mode menu, View options)", () => {
+  const MODE_KEY = { key: "m", mods: ["cmd", "shift"] };
+
+  it("mode menu: ⌘⇧M, then the row named Plan is pressed — wherever it sits (Auto first here)", () => {
+    const sim = new Sim();
+    const r = jxa(sim, { op: "menu", key: MODE_KEY, item: "Plan" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(sim.modePicked, ["Plan"]);
+    assert.equal(r.picked, "Plan About Plan");
+    assert.deepEqual(r.items, ["Auto About Auto", "Manual About Manual", "Accept edits About Accept edits", "Plan About Plan", "Bypass permissions About Bypass permissions ✓"]);
+    assert.deepEqual(sim.log, ["cmd+shift+m"], "no digit, no Esc");
+    assert.equal(sim.modeMenu, null, "closed");
+  });
+
+  it("mode menu: a row that ignores AXPress gets its quick-key digit (disabled rows don't count)", () => {
+    const sim = new Sim();
+    sim.axPressWorks = false;
+    sim.modeRows = [{ label: "Manual" }, { label: "Auto", enabled: false }, { label: "Accept edits" }, { label: "Plan" }];
+    const r = jxa(sim, { op: "menu", key: MODE_KEY, item: "Plan" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(sim.log, ["cmd+shift+m", "3"]);
+    assert.deepEqual(sim.modePicked, ["Plan"]);
+  });
+
+  it("mode menu: a missing row changes nothing — the checked row is re-picked to close it, never Esc", () => {
+    const sim = new Sim();
+    sim.modeRows = [{ label: "Manual" }, { label: "Accept edits" }, { label: "Bypass permissions" }];
+    const r = jxa(sim, { op: "menu", key: MODE_KEY, item: "Plan" });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, "item-not-found");
+    assert.equal(r.closed, true);
+    assert.deepEqual(sim.modePicked, ["Bypass permissions"], "the current mode again: no change");
+    assert.equal(sim.mode, "Bypass permissions");
+    assert.ok(!sim.log.some((k) => k.includes("code:53")), "no Esc");
+  });
+
+  it("mode menu: a disabled row isn't pressed", () => {
+    const sim = new Sim();
+    sim.modeRows = [{ label: "Manual" }, { label: "Plan", enabled: false }, { label: "Bypass permissions" }];
+    const r = jxa(sim, { op: "menu", key: MODE_KEY, item: "Plan" });
+    assert.deepEqual([r.ok, r.error, sim.mode], [false, "item-disabled", "Bypass permissions"]);
+    assert.ok((r.items as string[]).includes("Plan About Plan (off)"));
+  });
+
+  it("mode menu: nothing is pressed when ⌘⇧M didn't open it", () => {
+    const sim = new Sim();
+    sim.modeOpens = false;
+    const r = jxa(sim, { op: "menu", key: MODE_KEY, item: "Plan" });
+    assert.deepEqual([r.ok, r.error], [false, "menu-not-open"]);
+    assert.deepEqual(sim.log, ["cmd+shift+m"]);
+    assert.deepEqual(sim.axPresses, []);
+  });
+
+  it("View options: finds the button, opens its menu (which doesn't take focus) and toggles Plan", () => {
+    const sim = new Sim();
+    const r = jxa(sim, { op: "menu", button: "View options", item: "Plan" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(sim.planPane, true);
+    assert.deepEqual(sim.axPresses, ["View options", "Plan"]);
+    assert.deepEqual(r.path, [2, 1], "the button's place, for the cache");
+    assert.equal(sim.viewMenu, null);
+    assert.deepEqual(sim.log, [], "no keystrokes at all");
+    // With the cached path: no search; pressing it again hides the pane.
+    const again = jxa(sim, { op: "menu", button: "View options", item: "Plan", path: [2, 1] });
+    assert.deepEqual([again.ok, again.rescanned, sim.planPane], [true, false, false]);
+  });
+
+  it("View options without a Plan row (no plan yet): the button closes the menu again, nothing changes", () => {
+    const sim = new Sim();
+    sim.viewRows = ["Artifacts", "Files ⇧⌘F"];
+    const r = jxa(sim, { op: "menu", button: "View options", item: "Plan" });
+    assert.deepEqual([r.ok, r.error, r.closed], [false, "item-not-found", true]);
+    assert.deepEqual(r.items, ["Artifacts", "Files ⇧⌘F"]);
+    assert.deepEqual(sim.axPresses, ["View options", "View options"]);
+    assert.equal(sim.viewMenu, null);
+  });
+
+  it("View options: no button in the window", () => {
+    const sim = new Sim();
+    sim.window.children.pop();
+    const r = jxa(sim, { op: "menu", button: "View options", item: "Plan" });
+    assert.deepEqual([r.ok, r.error], [false, "button-not-found"]);
+    assert.deepEqual(sim.axPresses, []);
+  });
+
+  it("dryRun lists the rows and closes the menu without picking", () => {
+    const sim = new Sim();
+    const r = jxa(sim, { op: "menu", key: MODE_KEY, item: "Plan", dryRun: true });
+    assert.equal(r.ok, true);
+    assert.equal((r.items as string[]).length, 5);
+    assert.deepEqual(sim.modePicked, ["Bypass permissions"], "closed by re-picking the current mode");
+  });
+
+  it("presses nothing while Claude isn't frontmost", () => {
+    const sim = new Sim();
+    sim.frontmost = false;
+    sim.activates = false;
+    const r = jxa(sim, { op: "menu", key: MODE_KEY, item: "Plan" });
+    assert.deepEqual([r.ok, r.error], [false, "not-frontmost"]);
+    assert.deepEqual([sim.log, sim.axPresses, sim.typedElsewhere], [[], [], 0]);
   });
 });
 

@@ -31,7 +31,7 @@ export class KeepAwakeAction extends ClaudeAction<KeepAwakeSettings> {
 
   /** KeepingYouAwake is only polled while a Keep Awake key is visible. */
   protected override instancesChanged(): void {
-    keepAwake.setWatching(this.instances().length > 0);
+    keepAwake.setWatching(this.instances().length > 0, "keep-awake");
     this.syncTicker();
   }
 

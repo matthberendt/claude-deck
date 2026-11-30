@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Claude Code · Memory</title>
+  <link rel="stylesheet" href="./pi.css" />
+  <script src="./vendor/sdpi-components.js"></script>
+</head>
+<body data-action="memory">
+  <sdpi-item label="Mac">
+    <sdpi-textfield setting="host" placeholder="This Mac"></sdpi-textfield>
+  </sdpi-item>
+  <p class="cc-hint">Empty: this Mac. Another Mac: its network name, e.g. <b>MacBook-Pro-M4.local</b> (System Settings → General → Sharing → Local hostname). That Mac shares its memory figures once you've run the setup command there — nothing logs in to it, no key or password.</p>
+  <sdpi-item label="Label">
+    <sdpi-textfield setting="label" placeholder="Chip name (M4)"></sdpi-textfield>
+  </sdpi-item>
+  <div class="cc-info">
+    <div class="cc-row"><span class="cc-k">Shows</span><span class="cc-v">Memory Used as Activity Monitor counts it (app + wired + compressed), of the installed RAM. The bar is green, yellow or red with memory pressure; below it swap in use. This Mac updates every 3 s, another Mac every 30 s.</span></div>
+    <div class="cc-row"><span class="cc-k">Press</span><span class="cc-v">Keeps the Mac awake, or lets it sleep again — a coral cup on the key while it's kept awake. This Mac: with KeepingYouAwake (like the Keep Awake key). Another Mac: sleep switched off on that Mac, lid closed too.</span></div>
+  </div>
+  <div id="cc-status" data-rows="memory,memoryAwake,result"></div>
+  <!-- Shown only while the other Mac doesn't share its memory: the setup command to run there once (a LaunchAgent that
+       answers with the memory figures; read-only, no login). -->
+  <div class="cc-login" id="cc-mem-fix" hidden>
+    <code class="cc-cmd" id="cc-mem-cmd">(setup command)</code>
+    <sdpi-button id="cc-mem-copy">Copy command</sdpi-button>
+    <p class="cc-note">Paste it into Terminal on that Mac, then press the key. To stop sharing later: launchctl bootout gui/$(id -u)/com.local.claudecode.memshare</p>
+  </div>
+  <!-- Another Mac's keep-awake control: run there once (sudo). Shown until that Mac answers. -->
+  <div class="cc-login" id="cc-awake-fix" hidden>
+    <code class="cc-cmd" id="cc-awake-cmd">(setup command)</code>
+    <sdpi-button id="cc-awake-copy">Copy command</sdpi-button>
+    <p class="cc-note">Paste it into Terminal on that Mac (it asks for its password). To remove it later: sudo pmset -a disablesleep 0; sudo launchctl bootout system/com.local.claudecode.awake; sudo rm /Library/LaunchDaemons/com.local.claudecode.awake.plist</p>
+  </div>
+  <script src="./pi.js"></script>
+</body>
+</html>

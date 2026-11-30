@@ -26,9 +26,18 @@ export const ICON_NAMES = [
   "panel-browser",
   "panel-files",
   "panel-side-chat",
+  "panel-plan",
+  "plan",
+  "bypass",
+  "design",
   "warning",
   "spark",
   "cup",
+  "arrow-up",
+  "arrow-down",
+  "memory",
+  "archive",
+  "rocket",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -43,8 +52,9 @@ export interface IconOpts {
   strokeWidth?: number;
   /**
    * Solid variant where the icon has one: "send" and "stop" become a filled disc with the arrow / square cut out,
-   * "bolt" and "spark" are filled, "cup" is a full mug with steam. Default: send / stop / spark / warning filled, the
-   * rest outlined.
+   * "bolt" and "spark" are filled, "cup" is a full mug with steam, "plan" a solid clipboard with its list cut out,
+   * "bypass" a solid shield with its slash cut out.
+   * Default: send / stop / spark / warning filled, the rest outlined.
    */
   fill?: boolean;
   /** Colour of the parts drawn "cut out" of a solid shape that cannot use a hole (send's arrow, warning's "!"). */
@@ -156,6 +166,68 @@ function cupBody(a: { stroke: string; sw: number; fill: boolean }): string {
   return `<path d="${mug}" fill="${a.stroke}" stroke="${a.stroke}" stroke-width="${n(a.sw)}"/>` + stroked(handle + steam, a);
 }
 
+/** Clipboard with a three-row checklist (Plan mode). Solid: the board filled, the list and the clip's outline cut out in
+ *  the knockout colour. */
+function planBody(a: { stroke: string; sw: number; fill: boolean; ko: string }): string {
+  const board = roundRectPath(4.4, 4.4, 15.2, 17.4, 2.8);
+  const clip = roundRectPath(8.4, 2.4, 7.2, 4, 1.4);
+  const list = "M8.3 10.6H8.4M11.4 10.6H15.7M8.3 14.3H8.4M11.4 14.3H15.7M8.3 18H8.4M11.4 18H14.2";
+  // Outline: the board's top edge stops at the clip.
+  const open = "M8.4 4.4H7.2A2.8 2.8 0 0 0 4.4 7.2V19A2.8 2.8 0 0 0 7.2 21.8H16.8A2.8 2.8 0 0 0 19.6 19V7.2A2.8 2.8 0 0 0 16.8 4.4H15.6";
+  if (!a.fill) return stroked(open + clip + list, a);
+  const cut = { stroke: a.ko, sw: Math.min(a.sw, 1.8) };
+  return `<path d="${board}" fill="${a.stroke}" stroke="${a.stroke}" stroke-width="${n(a.sw)}"/>` + `<path d="${clip}" fill="${a.stroke}" stroke="${a.ko}" stroke-width="${n(cut.sw)}"/>` + stroked(list, cut);
+}
+
+/** Shield with a slash (Bypass permissions: no permission checks). Solid: the shield filled, the slash cut out in the
+ *  knockout colour (and continued outside the shield in the icon colour). */
+const SHIELD = "M12 2.6L19.4 5.4V11.2C19.4 15.9 16.3 19.6 12 21.4C7.7 19.6 4.6 15.9 4.6 11.2V5.4Z";
+const SLASH = "M3.4 3.4L20.6 20.6";
+function bypassBody(a: { stroke: string; sw: number; fill: boolean; ko: string }): string {
+  if (!a.fill) return stroked(SHIELD + SLASH, a);
+  return (
+    `<path d="${SHIELD}" fill="${a.stroke}" stroke="${a.stroke}" stroke-width="${n(a.sw)}"/>` +
+    stroked(SLASH, { stroke: a.ko, sw: a.sw * 2.2 }) +
+    stroked(SLASH, { stroke: a.stroke, sw: a.sw })
+  );
+}
+
+/** Pen nib (the vector pen tool — Claude Design): drawn upright around its eye at (0, 0), then turned 45° so the tip
+ *  points to the lower left. */
+const NIB_SCALE = 1.12;
+function designBody(a: { stroke: string; sw: number }): string {
+  const nib = p([
+    [0, 9],
+    [5.6, -0.6],
+    [3.8, -5],
+    [-3.8, -5],
+    [-5.6, -0.6],
+  ]);
+  const collar = roundRectPath(-4.4, -9.6, 8.8, 2.9, 0.9);
+  const d = `${nib}${collar}M0 9V2.1${circlePath(0, 0, 1.7)}`;
+  return `<g transform="translate(10 14) rotate(45) scale(${NIB_SCALE})">${stroked(d, { stroke: a.stroke, sw: a.sw / NIB_SCALE })}</g>`;
+}
+
+/** Arrow straight up (Switch Chat ↑); the down arrow is its mirror image. */
+const ARROW_UP = "M12 19.8V4.4M5.4 11L12 4.4L18.6 11";
+
+/** A RAM module: the board, three chips on it and the contact pins below (a gap in the middle, like its notch). */
+const MEMORY =
+  roundRectPath(2.6, 5.2, 18.8, 11.2, 2) +
+  roundRectPath(5.6, 8.2, 3.2, 5.2, 0.6) +
+  roundRectPath(10.4, 8.2, 3.2, 5.2, 0.6) +
+  roundRectPath(15.2, 8.2, 3.2, 5.2, 0.6) +
+  "M6 16.4V19.4M9.2 16.4V19.4M14.8 16.4V19.4M18 16.4V19.4";
+
+/** Archive box: a lid across the top, the box below it, a handle slot on its front. */
+const ARCHIVE = `${roundRectPath(2.6, 3.8, 18.8, 5.2, 1.4)}M4.4 9V17.8A2.4 2.4 0 0 0 6.8 20.2H17.2A2.4 2.4 0 0 0 19.6 17.8V9M9.8 13H14.2`;
+
+/** Rocket: a pointed body with a round window, two fins, and a short flame below. */
+const ROCKET =
+  "M12 2.4C15.4 4.8 16.9 8.4 16.9 12.4L15.2 16.4H8.8L7.1 12.4C7.1 8.4 8.6 4.8 12 2.4Z" +
+  circlePath(12, 9.4, 1.9) +
+  "M8.4 13.6L5.6 16.2V19.4L8.8 16.4M15.6 13.6L18.4 16.2V19.4L15.2 16.4M10.4 19L12 21.6L13.6 19";
+
 const BODIES: Record<IconName, Body> = {
   chat: (a) => stroked(bubblePath(12.4, 11.6, 9.1, 104, 166, 2.7, 21.3, 0), a),
   check: (a) => stroked("M3.5 12.6L9.1 18.2L20.5 5.8", a),
@@ -221,6 +293,10 @@ const BODIES: Record<IconName, Body> = {
       a,
     ),
   "panel-side-chat": (a) => stroked(`${bubblePath(11.6, 11.6, 9.1, 14, 76, 21.3, 21.3, 0)}M11.6 8.1V15.1M8.1 11.6H15.1`, a),
+  "panel-plan": (a) => stroked(`${roundRectPath(4.2, 3, 15.6, 18, 3)}M8.2 8.4H8.3M11 8.4H15.8M8.2 12H8.3M11 12H15.8M8.2 15.6H8.3M11 15.6H14.2`, a),
+  plan: (a) => planBody(a),
+  bypass: (a) => bypassBody(a),
+  design: (a) => designBody(a),
   warning: (a) =>
     `<path d="M12 3.2L22 20.4H2Z" fill="${a.color}" stroke="${a.color}" stroke-width="3"/>` +
     `<path d="M12 9.6V14.2" fill="none" stroke="${a.ko}" stroke-width="2.4"/>` +
@@ -230,6 +306,11 @@ const BODIES: Record<IconName, Body> = {
       ? `<path d="${p(sparkPoints(12, 12, 11))}" fill="${a.color}" stroke="${a.color}" stroke-width="${n(SPARK_ROUND)}"/>`
       : stroked(p(sparkPoints(12, 12, 10.5)), a),
   cup: (a) => cupBody(a),
+  "arrow-up": (a) => stroked(ARROW_UP, a),
+  "arrow-down": (a) => `<g transform="matrix(1 0 0 -1 0 24)">${stroked(ARROW_UP, a)}</g>`,
+  memory: (a) => stroked(MEMORY, a),
+  archive: (a) => stroked(ARCHIVE, a),
+  rocket: (a) => stroked(ROCKET, a),
 };
 
 const DEFAULT_FILL: Partial<Record<IconName, boolean>> = { send: true, stop: true, spark: true, warning: true };

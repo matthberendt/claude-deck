@@ -18,6 +18,8 @@ import { icon } from "./render/icons.ts";
 import { STATUS_STYLE } from "./render/keys.ts";
 import { dataUri, relTime, svg } from "./render/kit.ts";
 import type { KeepAwakeState } from "./system/keep-awake.ts";
+import { AWAKE_LOAD_COMMAND, awakeSetupCommand } from "./system/awake-remote.ts";
+import { type MemoryState, parseTarget, sharerSetupCommand } from "./system/memory.ts";
 import type { Chat, ChatStatus, ModelInfo, Snapshot } from "./types.ts";
 
 export const PI_EVENTS = ["getChats", "getSkills", "getModels", "getModelSlots", "getFolders", "getStatus"] as const;
@@ -63,7 +65,8 @@ export interface LiveUsageLine {
   tone: "good" | "bad" | "idle";
   text: string;
   detail?: string;
-  /** Signed out: the Terminal command that signs Claude Code in (the page shows it with a Copy button). */
+  /** Signed out / signed in to another account: the Terminal command that signs Claude Code in (the page shows it with
+   *  a Copy button). */
   loginCommand?: string;
 }
 
@@ -107,6 +110,11 @@ export function liveUsageLine({ state: s, watching, appSampleAt, cli, now }: Liv
     }
     case "signed-out":
       return { ...out("bad", "Sign in once: run this in Terminal", keys ? `${keys} meanwhile.` : undefined), loginCommand: loginCommand(s.cli ?? cli) };
+    case "wrong-account":
+      return {
+        ...out("bad", "Sign in with the Claude app's account: run this in Terminal", join(s.message && oneLine(s.message.split(" — ")[0] ?? "", 160), keys && `${keys} meanwhile.`)),
+        loginCommand: loginCommand(s.cli ?? cli),
+      };
     case "no-answer":
       return out("bad", "Claude Code didn't answer — retrying", join(s.message, s.retryAt !== undefined ? `next try ${clockTime(s.retryAt)}` : undefined, keys && `${keys} until it answers.`));
     case "no-cli":
@@ -254,6 +262,22 @@ export interface PiStatus {
   keepAwake?: { installed: boolean; running: boolean; active: boolean; until?: number; pending?: boolean; error?: string };
   /** Usage pages: the live-usage status line. */
   liveUsage?: LiveUsageLine;
+  /** Memory pages: the key's host and how reading it goes (the page shows it instead of the Claude rows). */
+  memory?: MemoryLine;
+}
+
+/** The Memory page's status row. */
+export interface MemoryLine {
+  /** "" = this Mac; undefined = the setting isn't a valid network name. */
+  host?: string;
+  status: MemoryState["status"] | "invalid";
+  /** "11.5 of 16 GB used (72 %)", why it failed, … */
+  text: string;
+  detail?: string;
+  /** For "not-shared": what to run once on that Mac so it shares its memory. */
+  fixCommand?: string;
+  /** Another Mac: keeping it awake (the key's press). */
+  awake?: { on?: boolean; text: string; detail?: string; fixCommand?: string };
 }
 
 export interface StatusInput {
@@ -267,6 +291,9 @@ export interface StatusInput {
   keepAwake?: KeepAwakeState;
   /** Live usage: only a Usage page gets it. */
   liveUsage?: LiveUsageInput;
+  /** Memory: only a Memory page gets it (host undefined = not a valid network name; token = this plugin's keep-awake
+   *  token for that Mac). This Mac's key keeps it awake with KeepingYouAwake: `keepAwake` above. */
+  memory?: { host: string | undefined; state?: MemoryState; token?: string };
 }
 
 export function statusPayload(i: StatusInput): PiStatus {
@@ -300,5 +327,76 @@ export function statusPayload(i: StatusInput): PiStatus {
     if (k.error) out.keepAwake.error = k.error;
   }
   if (i.liveUsage && i.actionId === "usage") out.liveUsage = liveUsageLine(i.liveUsage);
+  if (i.memory && i.actionId === "memory") out.memory = memoryLine(i.memory.host, i.memory.state, i.memory.token, i.keepAwake);
   return out;
 }
+
+const GiB = 1024 ** 3;
+const gib = (b: number) => (Math.round((b / GiB) * 10) / 10).toString();
+
+/** The Memory page's keep-awake row for another Mac. */
+export function awakeLine(host: string, state: MemoryState | undefined, token: string | undefined): NonNullable<MemoryLine["awake"]> {
+  const setup = token ? awakeSetupCommand(token) : undefined;
+  const fix = setup ? { fixCommand: setup } : {};
+  if (state?.awakeReady === false)
+    return {
+      text: "Not set up on that Mac yet",
+      detail: `Run this once in Terminal there: it asks for that Mac's password and adds a small root service that can switch sleep off and on (pmset disablesleep) — only for this deck's token. Then press the key. (Ran it before and it said "Sorry, try again"? Then only this is missing: ${AWAKE_LOAD_COMMAND})`,
+      ...fix,
+    };
+  if (state?.awake === true) return { on: true, text: "On — it won't sleep, lid closed too", detail: "Press the key to let it sleep again. Mind the heat with the lid closed in a bag." };
+  if (state?.awake === false) return { on: false, text: "Off — it sleeps as usual", detail: "Press the key to keep it awake, lid closed too." };
+  return { text: `Unknown until ${host} answers`, detail: "Set up once on that Mac with the command below (it asks for that Mac's password).", ...fix };
+}
+
+/** The Memory page's status row for a Mac and its feed's state. */
+export function memoryLine(host: string | undefined, state: MemoryState | undefined, token?: string, kya?: KeepAwakeState): MemoryLine {
+  const line = memoryRow(host, state);
+  if (host) line.awake = awakeLine(host, state, token);
+  else if (host === "" && kya) line.awake = localAwakeLine(kya);
+  return line;
+}
+
+/** This Mac's keep-awake row: KeepingYouAwake (what the key's press switches). */
+export function localAwakeLine(k: KeepAwakeState): NonNullable<MemoryLine["awake"]> {
+  if (!k.installed) return { text: "KeepingYouAwake isn't installed", detail: "Get it from keepingyouawake.app (or Homebrew); the key switches it on and off." };
+  if (k.active) return { on: true, text: "On — KeepingYouAwake keeps this Mac awake", detail: "Press the key to turn it off. (Closing the lid still puts this Mac to sleep.)" };
+  return { on: false, text: "Off", detail: "Press the key to keep this Mac awake with KeepingYouAwake." };
+}
+
+function memoryRow(host: string | undefined, state: MemoryState | undefined): MemoryLine {
+  if (host === undefined) return { status: "invalid", text: "Not a network name", detail: "Use the other Mac's name or address, e.g. MacBook-Pro-M4.local — or leave it empty for this Mac." };
+  const s = state ?? { host, status: "connecting" as const };
+  switch (s.status) {
+    case "live": {
+      const st = s.stats!;
+      const pct = st.total > 0 ? Math.round((st.used / st.total) * 100) : 0;
+      return {
+        host,
+        status: "live",
+        text: `${gib(st.used)} of ${gib(st.total)} GB used (${pct} %)`,
+        detail: `App ${gib(st.app)} · Wired ${gib(st.wired)} · Compressed ${gib(st.compressed)} · Swap ${gib(st.swapUsed)} GB · pressure ${st.pressure}${st.chip ? ` · ${st.chip}` : ""}`,
+      };
+    }
+    case "connecting":
+      return { host, status: "connecting", text: host ? `Connecting to ${host}…` : "Reading…" };
+    case "not-shared":
+      return {
+        host,
+        status: "not-shared",
+        text: `${host} doesn't share its memory yet`,
+        detail: "Run this once in Terminal on that Mac (as the user logged in there). It adds a LaunchAgent that answers with the memory figures only — nothing logs in to it. Then press the key.",
+        fixCommand: sharerSetupCommand(parseTarget(host).port),
+      };
+    case "offline":
+      return {
+        host,
+        status: "offline",
+        text: `Can't reach ${host}`,
+        detail: `${s.error ? `${s.error}. ` : ""}Is it awake and on this network? Retrying.`,
+      };
+    default:
+      return { host, status: "error", text: host ? `Couldn't read memory on ${host}` : "Couldn't read memory on this Mac", ...(s.error ? { detail: s.error } : {}) };
+  }
+}
+

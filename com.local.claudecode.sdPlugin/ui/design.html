@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Claude Code · Claude Design</title>
+  <link rel="stylesheet" href="./pi.css" />
+  <script src="./vendor/sdpi-components.js"></script>
+</head>
+<body data-action="design">
+  <sdpi-item label="Page">
+    <sdpi-textfield setting="url" placeholder="claude.ai/design"></sdpi-textfield>
+  </sdpi-item>
+  <p class="cc-hint">Empty: Claude Design (claude.ai/design). Any web address works, e.g. one design project.</p>
+  <div class="cc-info">
+    <div class="cc-row"><span class="cc-k">Press</span><span class="cc-v">Opens the page in your default browser.</span></div>
+  </div>
+  <div id="cc-status" data-rows="result"></div>
+  <script src="./pi.js"></script>
+</body>
+</html>

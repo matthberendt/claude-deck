@@ -14,6 +14,9 @@
 //   live        five_hour / seven_day utilization + resets_at → a sample (source "live")
 //   signed-out  Claude Code isn't signed in: its process is ended (a new one reads a new sign-in) and a new one asks
 //               every minute — every 5 min after ten tries (the Usage page, while open, still checks every minute)
+//   wrong-account  Claude Code is signed in to another organization than the Claude app uses (accounts.ts): its
+//               answer would be another account's numbers (or none, once that plan ended), so nothing is asked —
+//               no process runs — until a new sign-in matches; checked like signed-out (every minute, then every 5)
 //   no-cli      the Claude app hasn't installed Claude Code (yet): looked for again every minute
 //   no-answer   no answer within 15 s (the process is killed) or it quit: a new one after 5 s, 10 s, 20 s … 5 min
 //   error       an error answer, or one of another shape (the request is experimental): asked again next minute
@@ -25,6 +28,7 @@
 // goes on.
 
 import { EventEmitter } from "node:events";
+import { type AccountMismatch, checkAccounts } from "./accounts.ts";
 import type { PlanSample } from "./usage.ts";
 import { CliError, type Clock, loginCommand, oneLine, readUsageAnswer, realClock, UsageCli } from "./usage-cli.ts";
 
@@ -33,12 +37,14 @@ import { CliError, type Clock, loginCommand, oneLine, readUsageAnswer, realClock
  *   starting    the first request is on its way
  *   live        the last request answered with usage
  *   signed-out  Claude Code isn't signed in (message: the command that signs it in)
+ *   wrong-account  Claude Code is signed in to another organization than the Claude app uses (message: which, and the
+ *               command that signs it in again)
  *   no-cli      Claude Code isn't installed in the Claude app yet
  *   no-answer   Claude Code didn't answer in time, quit or couldn't start — a new one at `retryAt`
  *   error       Claude Code answered with an error, or without usage numbers
  *   blocked     other sessions could reach Claude Code's process: stopped until the app installs another Claude Code
  */
-export type LiveStatus = "idle" | "starting" | "live" | "signed-out" | "no-cli" | "no-answer" | "error" | "blocked";
+export type LiveStatus = "idle" | "starting" | "live" | "signed-out" | "wrong-account" | "no-cli" | "no-answer" | "error" | "blocked";
 
 export interface LiveUsageState {
   status: LiveStatus;
@@ -82,6 +88,8 @@ export interface LiveUsageOptions {
 export interface LiveUsageDeps {
   source?: UsageSource;
   clock?: Clock;
+  /** Claude Code's sign-in against the Claude app's account (default: accounts.ts checkAccounts, from local files). */
+  account?: () => AccountMismatch | undefined;
 }
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -92,6 +100,7 @@ export class LiveUsage extends EventEmitter {
   state: LiveUsageState = { status: "idle" };
   private readonly source: UsageSource;
   private readonly clock: Clock;
+  private readonly account: () => AccountMismatch | undefined;
   private readonly opts: Required<LiveUsageOptions>;
   private watchingNow = false;
   /** When the last plan view went away (ms epoch). */
@@ -113,6 +122,7 @@ export class LiveUsage extends EventEmitter {
     super();
     this.clock = deps.clock ?? realClock;
     this.source = deps.source ?? new UsageCli({ clock: this.clock });
+    this.account = deps.account ?? checkAccounts;
     this.opts = { pollMs: 60_000, cacheMs: 61_000, refreshGapMs: 10_000, idleStopMs: 2 * 60_000, minBackoffMs: 5000, maxBackoffMs: 5 * 60_000, signedOutTries: 10, ...opts };
   }
 
@@ -239,8 +249,29 @@ export class LiveUsage extends EventEmitter {
     }
   }
 
+  /** Claude Code is signed in to another organization than the app: nothing is asked (no process runs); checked
+   *  again like a sign-out. True when that's the case. */
+  private wrongAccount(at: number): boolean {
+    let m: AccountMismatch | undefined;
+    try {
+      m = this.account();
+    } catch {
+      m = undefined; // unreadable: no verdict
+    }
+    if (!m) return false;
+    this.signedOut++;
+    this.endProcess();
+    this.due = at + (this.signedOut < this.opts.signedOutTries ? this.opts.pollMs : this.opts.maxBackoffMs);
+    const which = m.cliOrgName ? `“${oneLine(m.cliOrgName, 60)}”` : "another organization";
+    const cli = this.source.cli;
+    const how = cli ? `run ${loginCommand(cli)} in Terminal and sign in with the app's account` : "sign it in again with the app's account (the Usage key's settings show how)";
+    this.fail("wrong-account", `Claude Code is signed in to ${which}, not the account the Claude app uses — ${how}`, at);
+    return true;
+  }
+
   private async attempt(): Promise<void> {
     const at = this.clock.now();
+    if (this.wrongAccount(at)) return;
     if (this.state.status === "idle") this.set({ ...this.state, status: "starting", checkedAt: at });
     let response: unknown;
     try {

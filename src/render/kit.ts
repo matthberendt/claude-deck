@@ -262,5 +262,12 @@ export function countdown(ms: number): string {
   return m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
 }
 
+/** Bytes as GB for a key: one decimal below 100 GB ("11.5"), none above ("128"); trailing ".0" dropped ("16"). */
+export function gbNumber(bytes: number): string {
+  const g = bytes / 1024 ** 3;
+  if (!Number.isFinite(g) || g <= 0) return "0";
+  return String(g >= 100 ? Math.round(g) : Math.round(g * 10) / 10);
+}
+
 /** Clamp to [lo, hi] (NaN → lo). */
 export const clamp = (v: number, lo: number, hi: number): number => (Number.isNaN(v) ? lo : Math.min(hi, Math.max(lo, v)));
